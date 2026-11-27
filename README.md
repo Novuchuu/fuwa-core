@@ -15,6 +15,7 @@ later.
 | `src/back.svelte.ts` | The phone's Back gesture closes the newest sheet or menu first. |
 | `src/ui/Sheet.svelte` | A sheet that slides up from the bottom. |
 | `src/ui/SyncPage.svelte`, `PairAsk.svelte`, `SyncToast.svelte` | Settings → Sync, the pairing questions, and the "Synced with …" line. |
+| `src/versions.ts`, `src/ui/UpdateBanner.svelte` | Version checks between paired devices, and the small "has a newer version" card under the top bar. |
 | `src/dates.ts` | Plain local days ("2026-11-27"), clock times, weeks. |
 | `src/look/tokens.css` | The Fuwa look as CSS variables: the four built-in themes (White Bouquet, Carnation Shadow, Night Bouquet, Everscape Dusk) and the two font stacks. Taken from Fuwa Focus 0.5.0. |
 | `src/look/base.css` | Body text, headings, focus ring and reduced motion, the same in every app. |

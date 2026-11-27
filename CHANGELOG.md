@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 (27 November 2026)
+- `ui/UpdateBanner.svelte`: the small "has a newer version" card from Fuwa Focus, for every app. Shows when a
+  paired device has a newer version (Update / Later), when this PC's project folder has a newer build ready
+  (Update / Later), or when a paired device is behind (OK).
+- `versions.ts`: `newerVersion`, `versionState`, `newestElsewhere`, `olderElsewhere` (still exported from
+  `sync.svelte.ts` too), with tests.
+- `createSync()` now also returns `appName`.
+
 ## 0.2.0 (27 November 2026)
 - The Fuwa look, taken from Fuwa Focus 0.5.0: `look/tokens.css` (the four built-in themes and the fonts),
   `look/base.css`, `look/themes.ts` (themes from four colours) and `look/skins.ts`.
