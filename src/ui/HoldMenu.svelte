@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { held, closeHold, type HoldItem } from '../hold.svelte';
+  import { held, closeHold, justOpened, type HoldItem } from '../hold.svelte';
   import { backStep } from '../back.svelte';
 
   /*
@@ -35,6 +35,12 @@
     return { destroy: () => g.remove() };
   }
 
+  /* The backdrop closes the menu, but not from the finger that just opened it (its lift, or Android's long-press). */
+  function backTap(e: MouseEvent) {
+    e.preventDefault();
+    if (!justOpened()) closeHold();
+  }
+
   function pick(it: HoldItem) {
     closeHold();
     it.run();
@@ -59,7 +65,7 @@
 <svelte:window onkeydown={key} onresize={closeHold} />
 
 {#if m}
-  <div class="holdBack" role="presentation" onclick={closeHold} oncontextmenu={(e) => { e.preventDefault(); closeHold(); }}>
+  <div class="holdBack" role="presentation" onclick={backTap} oncontextmenu={backTap}>
     <div class="ghostWrap" use:lift></div>
   </div>
   <div class="holdMenu" role="menu" aria-label={m.label} bind:this={menuEl} style="top:{pos.top}px;left:{pos.left}px;width:{W}px">

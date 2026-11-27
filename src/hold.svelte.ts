@@ -1,7 +1,7 @@
 /*
  * Tap and hold, the same in every Fuwa app. Tap a thing to open it; press and hold it for a menu of quick
  * actions (HoldMenu.svelte shows it, right next to the thing, with a small buzz). On a computer, right-click
- * opens the same menu.
+ * opens the same menu. On Android the menu opens just before the phone's own long-press would.
  *
  *   <div use:press={{ tap: () => open(item), items: () => [{ icon: '✎', label: 'Edit', run: … }] }}>
  *
@@ -28,28 +28,58 @@ export interface PressOpts {
   label?: string;
 }
 
-/** The open menu: its items, and where the held thing is on screen. */
-export const held = $state<{ menu: { items: HoldItem[]; label: string; rect: DOMRect; node: HTMLElement } | null }>({ menu: null });
+/** The open menu: its items, where the held thing is on screen, and when it opened (ms). */
+export const held = $state<{ menu: { items: HoldItem[]; label: string; rect: DOMRect; node: HTMLElement; at: number } | null }>({ menu: null });
 
 export function closeHold(): void {
   held.menu = null;
 }
 
-const HOLD_MS = 430;
+/*
+ * A little shorter than Android's own long-press (400 ms on most phones), so the app's menu opens first. When
+ * Android's comes anyway, it's a `contextmenu` event, which opens the same menu (or is ignored if it's open).
+ */
+const HOLD_MS = 380;
 const SLOP = 10;
+/* Just after a menu opens, the finger is still on the screen: its lift (a click) or Android's own long-press (a
+ * contextmenu) lands on the dimmed backdrop and must not close the menu straight away. */
+const SETTLE_MS = 600;
+
+/** The menu opened a moment ago, so a click or contextmenu now is the same finger, not a new tap. */
+export function justOpened(): boolean {
+  return !!held.menu && Date.now() - held.menu.at < SETTLE_MS;
+}
 
 export function openHold(node: HTMLElement, opts: PressOpts): void {
   const items = opts.items?.() ?? [];
   if (!items.length) return;
   tick();
-  held.menu = { items, label: opts.label ?? 'Actions', rect: node.getBoundingClientRect(), node };
+  held.menu = { items, label: opts.label ?? 'Actions', rect: node.getBoundingClientRect(), node, at: Date.now() };
 }
 
+/* After a hold the finger lifts; the click that makes lands wherever it is (the backdrop, by now), so the next
+ * click anywhere is swallowed. */
+function swallowNextClick() {
+  const stop = (e: Event) => {
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  addEventListener('click', stop, { capture: true, once: true });
+  setTimeout(() => removeEventListener('click', stop, { capture: true }), SETTLE_MS);
+}
+
+/*
+ * Why both pointer and touch events: on Android the web view sends `pointercancel` as soon as it thinks the
+ * finger might be starting a long-press or a scroll, even though the finger is still down and still. Touch events
+ * keep coming until the finger really lifts, so a finger is followed by those; a mouse or pen by pointer events.
+ */
 export function press(node: HTMLElement, initial: PressOpts) {
   let opts = initial;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let start: { x: number; y: number } | null = null;
-  /* A hold opened the menu: the click the finger's lift makes is not a tap. */
+  /* The hold went through (the menu opened) and the finger hasn't lifted yet. */
+  let fired = false;
+  /* A hold or a scroll: the click the finger's lift makes is not a tap. */
   let swallow = false;
   node.dataset.press = '';
   node.classList.add('pressable');
@@ -67,25 +97,59 @@ export function press(node: HTMLElement, initial: PressOpts) {
     start = null;
     node.classList.remove('pressing');
   };
-
-  function down(e: PointerEvent) {
-    if (!mine(e) || e.button !== 0) return;
+  function fire() {
+    timer = null;
+    node.classList.remove('pressing');
+    fired = true;
+    swallow = true;
+    openHold(node, opts);
+  }
+  /* A finger or the mouse went down here: start counting (once, whichever event says so first). */
+  function begin(x: number, y: number) {
     swallow = false;
-    start = { x: e.clientX, y: e.clientY };
+    fired = false;
+    if (timer) clearTimeout(timer);
+    start = { x, y };
     if (!opts.items) return;
     node.classList.add('pressing');
-    timer = setTimeout(() => {
-      timer = null;
-      node.classList.remove('pressing');
-      swallow = true;
-      openHold(node, opts);
-    }, HOLD_MS);
+    timer = setTimeout(fire, HOLD_MS);
   }
-  function move(e: PointerEvent) {
-    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > SLOP) {
+  /* Moved too far: it's a scroll, not a hold or a tap. */
+  function moved(x: number, y: number) {
+    if (start && !fired && Math.hypot(x - start.x, y - start.y) > SLOP) {
       stop();
       swallow = true;
     }
+  }
+  /* The finger or button lifted. */
+  function lifted() {
+    stop();
+    if (fired) swallowNextClick();
+    fired = false;
+    /* A click may still come for this press: let it be swallowed, then forget. */
+    setTimeout(() => (swallow = false), 400);
+  }
+
+  function down(e: PointerEvent) {
+    if (e.pointerType === 'touch' || !e.isPrimary || !mine(e) || e.button !== 0) return;
+    begin(e.clientX, e.clientY);
+  }
+  function move(e: PointerEvent) {
+    if (e.pointerType !== 'touch') moved(e.clientX, e.clientY);
+  }
+  function up(e: PointerEvent) {
+    if (e.pointerType !== 'touch') lifted();
+  }
+  function tStart(e: TouchEvent) {
+    if (e.touches.length !== 1) return stop();
+    if (!mine(e)) return;
+    begin(e.touches[0].clientX, e.touches[0].clientY);
+  }
+  function tMove(e: TouchEvent) {
+    /* Once the menu is open, the finger mustn't scroll the page underneath. */
+    if (fired && e.cancelable) e.preventDefault();
+    const t = e.touches[0];
+    if (t) moved(t.clientX, t.clientY);
   }
   function click(e: MouseEvent) {
     if (!mine(e)) return;
@@ -96,9 +160,11 @@ export function press(node: HTMLElement, initial: PressOpts) {
     }
     opts.tap?.();
   }
+  /* Right-click on a computer; Android's own long-press on a phone. Never the browser's menu. */
   function context(e: MouseEvent) {
     if (!mine(e) || !opts.items) return;
     e.preventDefault();
+    if (fired || held.menu) return;
     stop();
     swallow = true;
     openHold(node, opts);
@@ -113,34 +179,28 @@ export function press(node: HTMLElement, initial: PressOpts) {
       openHold(node, opts);
     }
   }
-  /* Once the finger lifts, a click may still come: let it be swallowed, then forget. */
-  const up = () => {
-    stop();
-    setTimeout(() => (swallow = false), 400);
-  };
 
-  node.addEventListener('pointerdown', down);
-  node.addEventListener('pointermove', move);
-  node.addEventListener('pointerup', up);
-  node.addEventListener('pointercancel', up);
-  node.addEventListener('pointerleave', stop);
-  node.addEventListener('click', click);
-  node.addEventListener('contextmenu', context);
-  node.addEventListener('keydown', key);
+  const on: [string, EventListener, AddEventListenerOptions?][] = [
+    ['pointerdown', down as EventListener],
+    ['pointermove', move as EventListener],
+    ['pointerup', up as EventListener],
+    ['pointercancel', up as EventListener],
+    ['touchstart', tStart as EventListener, { passive: true }],
+    ['touchmove', tMove as EventListener, { passive: false }],
+    ['touchend', lifted],
+    ['touchcancel', lifted],
+    ['click', click as EventListener],
+    ['contextmenu', context as EventListener],
+    ['keydown', key as EventListener]
+  ];
+  for (const [t, f, o] of on) node.addEventListener(t, f, o);
   return {
     update(o: PressOpts) {
       opts = o;
     },
     destroy() {
       stop();
-      node.removeEventListener('pointerdown', down);
-      node.removeEventListener('pointermove', move);
-      node.removeEventListener('pointerup', up);
-      node.removeEventListener('pointercancel', up);
-      node.removeEventListener('pointerleave', stop);
-      node.removeEventListener('click', click);
-      node.removeEventListener('contextmenu', context);
-      node.removeEventListener('keydown', key);
+      for (const [t, f] of on) node.removeEventListener(t, f);
     }
   };
 }
