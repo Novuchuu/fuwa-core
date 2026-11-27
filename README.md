@@ -30,8 +30,9 @@ The app's folder sits next to this one (`Documents\fuwa-plan` and `Documents\fuw
 
 ## Ports
 
-Every app has its own pair, so two Fuwa apps on one PC never answer each other: Focus 47321/47322, Plan
-47331/47332. Pick the next free pair for a new app.
+Every app has its own pair, so two Fuwa apps on one device never fight over a port: Focus 47321/47322, Plan
+47323/47324, Note 47331/47332 (Note still has its own copy of the sync code). Pick the next free pair for a new app
+and add it here.
 
 ## Checks
 
