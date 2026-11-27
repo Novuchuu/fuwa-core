@@ -1,0 +1,421 @@
+/*
+ * Everything that needs the native app shell (Tauri), shared by the Fuwa apps. In a plain browser (the web
+ * version, or `npm run dev`) every function here quietly does nothing, or falls back to the browser.
+ *
+ * The Rust side of each call lives in the app's own `src-tauri/src/lib.rs` (thin commands) on top of the
+ * `fuwa-core` crate (rust/ in this repo): load_state/save_state, save_backup, sync_*.
+ */
+import { invoke } from '@tauri-apps/api/core';
+import { cancel, isPermissionGranted, requestPermission, Schedule, sendNotification } from '@tauri-apps/plugin-notification';
+import { notificationFeedback, selectionFeedback } from '@tauri-apps/plugin-haptics';
+import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+
+export const inApp = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export const onPhone = (): boolean => typeof navigator !== 'undefined' && /Android|iPhone|iPad/i.test(navigator.userAgent);
+export const onDesktopApp = (): boolean => inApp() && !onPhone();
+export const onWindowsApp = (): boolean => onDesktopApp() && /Windows/i.test(navigator.userAgent);
+
+/* ---------- notifications ---------- */
+
+/** Ask for notification permission if it has not been granted yet. Call from a tap. */
+export async function allowNotifications(): Promise<boolean> {
+  if (!inApp()) return false;
+  try {
+    return (await isPermissionGranted()) || (await requestPermission()) === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+export async function notificationsAllowed(): Promise<boolean> {
+  if (!inApp()) return false;
+  try {
+    return await isPermissionGranted();
+  } catch {
+    return false;
+  }
+}
+
+/** Remove pending notifications by id. */
+export async function cancelNotifications(ids: number[]): Promise<void> {
+  if (!inApp() || !ids.length) return;
+  try {
+    await cancel(ids);
+  } catch {
+    /* nothing was pending */
+  }
+}
+
+/**
+ * Phone: have Android post a notification at `at` (ms), even with the app closed. Desktop apps can't schedule
+ * (the plugin would post it at once), so there this does nothing; the app posts while open instead (notifyNow).
+ */
+export async function scheduleNotification(id: number, at: number, title: string, body: string): Promise<boolean> {
+  if (!inApp() || !onPhone() || at <= Date.now() + 1000) return false;
+  try {
+    if (!(await isPermissionGranted())) return false;
+    sendNotification({ id, title, body, schedule: Schedule.at(new Date(at), false, true) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Post a notification right now (desktop, or a phone while the app is open). */
+export async function notifyNow(title: string, body: string): Promise<void> {
+  if (!inApp()) return;
+  try {
+    if (await isPermissionGranted()) sendNotification({ title, body });
+  } catch {
+    /* a convenience only */
+  }
+}
+
+/* ---------- the app's saved data, as a file (fuwa_core::state) ---------- */
+
+/** The saved data from the app's own data folder; null on a first start. Throws if the file can't be read. */
+export async function loadStateFile(): Promise<string | null> {
+  const text = await invoke<string | null>('load_state');
+  return typeof text === 'string' ? text : null;
+}
+
+/** Write the saved data. `room`: space left afterwards in bytes, or null when the device won't say. */
+export async function saveStateFile(data: string): Promise<{ ok: boolean; room: number | null }> {
+  try {
+    const room = await invoke<number | null>('save_state', { data });
+    return { ok: true, room: typeof room === 'number' && Number.isFinite(room) ? room : null };
+  } catch {
+    return { ok: false, room: null };
+  }
+}
+
+let backupTimer: ReturnType<typeof setTimeout> | undefined;
+let lastBackup = 0;
+/**
+ * Desktop only: keep today's automatic backup file up to date (fuwa_core::backup). Written a few seconds after
+ * a change and then at most every ten minutes.
+ */
+export function pushBackup(build: () => { day: string; data: string }): void {
+  if (!onDesktopApp()) return;
+  clearTimeout(backupTimer);
+  const wait = Math.max(5000, lastBackup + 600_000 - Date.now());
+  backupTimer = setTimeout(() => {
+    lastBackup = Date.now();
+    invoke('save_backup', build()).catch(() => {});
+  }, wait);
+}
+
+/** Desktop: open the folder with the daily backups. */
+export async function openBackups(): Promise<boolean> {
+  if (!onDesktopApp()) return false;
+  return invoke<boolean>('open_backups').then((x) => x === true, () => false);
+}
+
+/**
+ * Save a file for the person: the desktop app writes it to Downloads (`save_file`) and returns where; a phone or
+ * browser downloads it through the page.
+ */
+export async function saveFile(name: string, text: string): Promise<string | null> {
+  if (onDesktopApp()) {
+    try {
+      return await invoke<string>('save_file', { name, data: text });
+    } catch {
+      return null;
+    }
+  }
+  const native = (globalThis as unknown as { FuwaFiles?: { save(name: string, text: string): boolean } }).FuwaFiles;
+  if (native) {
+    try {
+      return native.save(name, text) ? 'Downloads' : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return 'Downloads';
+  } catch {
+    return null;
+  }
+}
+
+/* ---------- the phone's own buzz and clipboard ---------- */
+
+/** A short double buzz (done, saved). */
+export function buzz(): void {
+  if (inApp() && onPhone()) {
+    notificationFeedback('success').catch(() => {});
+    return;
+  }
+  try {
+    navigator.vibrate?.([60, 50, 60]);
+  } catch {
+    /* no vibration on this device */
+  }
+}
+
+/** The small tick a hold gives when its menu opens. */
+export function tick(): void {
+  if (inApp() && onPhone()) {
+    selectionFeedback().catch(() => {});
+    return;
+  }
+  try {
+    navigator.vibrate?.(12);
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function copyText(text: string): Promise<void> {
+  if (inApp()) {
+    await writeText(text);
+    return;
+  }
+  await navigator.clipboard.writeText(text);
+}
+
+/** Open an http(s) link in the device's browser. Only those two kinds of address are ever opened. */
+export async function openLink(url: string): Promise<void> {
+  if (!/^https?:\/\/[^\s<>"']+$/i.test(url)) return;
+  if (inApp()) {
+    await invoke('plugin:opener|open_url', { url }).catch(() => {});
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+/** Android: hand data to the home-screen widgets (the app's Widgets.kt reads it). */
+export function pushWidget(build: () => unknown): void {
+  if (!inApp() || !onPhone()) return;
+  try {
+    invoke('save_widget', { data: JSON.stringify(build()) }).catch(() => {});
+  } catch {
+    /* no widgets in this shell */
+  }
+}
+
+/**
+ * The first picture is ready: let Android's opening screen go (the app's Launch.kt keeps it up until now, so
+ * opening goes straight from it to the app, with no empty screen between).
+ */
+export function appDrawn(): void {
+  const native = (globalThis as unknown as { FuwaLaunch?: { drawn(): void } }).FuwaLaunch;
+  try {
+    native?.drawn();
+  } catch {
+    /* an older app shell: its opening screen goes by itself */
+  }
+}
+
+/** A name for this phone, shown on the other device ("Pair with Pixel 8?"). */
+export function deviceName(): string {
+  if (typeof navigator === 'undefined') return 'This device';
+  const m = /Android [\d.]+; ([^;)]+)/.exec(navigator.userAgent);
+  const model = m?.[1]?.replace(/ Build\/.*/, '').trim();
+  if (model && model !== 'K') return model.slice(0, 40);
+  return onPhone() ? 'Phone' : 'This device';
+}
+
+/* ---------- syncing with a paired device over Wi-Fi (fuwa_core::p2p) ---------- */
+
+/**
+ * Another device this one is paired with. `last`: last sync (ms), 0 if never. `version` and `format`: its app
+ * version and synced-data format when last reached ('' and 0 before that). `apk` (phone): the PC can send the
+ * phone app for its version ("Update from the PC").
+ */
+export interface SyncPeer {
+  id: string;
+  name: string;
+  last: number;
+  version: string;
+  format: number;
+  apk: boolean;
+  /** Its clock against this device's at the last sync, in seconds (0 when unknown). */
+  skew?: number;
+  /** The newest version it had heard of on another device, and which device has it ('' when none). */
+  best_v?: string;
+  best_by?: string;
+  /** 'phone' or 'pc' ('' when it hasn't said). */
+  kind?: string;
+}
+/** What a device shows while pairing: the QR code picture (SVG), the 6 digits and how long they work. */
+export interface PairOffer {
+  svg: string;
+  code: string;
+  seconds: number;
+}
+
+export const canSync = (): boolean => inApp();
+const msg = (e: unknown, fallback: string) => new Error(typeof e === 'string' ? e : fallback);
+const okVersion = (v: unknown) => (/^[0-9A-Za-z.-]{1,24}$/.test(String(v ?? '')) ? String(v) : '');
+
+export async function syncPeers(): Promise<SyncPeer[]> {
+  if (!canSync()) return [];
+  try {
+    const list = await invoke<SyncPeer[]>('sync_peers');
+    return list.map((p) => ({
+      id: String(p.id),
+      name: String(p.name),
+      last: Number(p.last) || 0,
+      version: okVersion(p.version),
+      format: Number(p.format) || 0,
+      apk: p.apk === true,
+      skew: Number.isFinite(Number(p.skew)) ? Math.trunc(Number(p.skew)) : 0,
+      best_v: okVersion(p.best_v),
+      best_by: String(p.best_by ?? '').slice(0, 40),
+      kind: p.kind === 'phone' || p.kind === 'pc' ? p.kind : ''
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/** This device's app version and synced-data format (null outside the app). */
+export async function syncMe(): Promise<{ version: string; format: number } | null> {
+  if (!canSync()) return null;
+  try {
+    const m = await invoke<{ version: string; format: number }>('sync_me');
+    return { version: String(m.version), format: Number(m.format) || 1 };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncForget(id: string): Promise<void> {
+  await invoke('sync_forget', { id });
+}
+
+/** Start pairing (show a code). Throws a message fit to show. */
+export async function syncOffer(): Promise<PairOffer> {
+  try {
+    return await invoke<PairOffer>('sync_offer');
+  } catch (e) {
+    throw msg(e, "Couldn't start pairing.");
+  }
+}
+
+export function syncOfferCancel(): void {
+  if (canSync()) invoke('sync_offer_cancel').catch(() => {});
+}
+
+/** Tell the native side what this phone is called, for the devices it pairs and syncs with. */
+export function syncSetName(name: string): void {
+  if (canSync()) invoke('sync_set_name', { name }).catch(() => {});
+}
+
+/** Answer the native side's sync questions ("pair", "begin", "merged"). */
+export function syncReply(kind: 'pair' | 'begin' | 'merged', value: string): void {
+  invoke('sync_reply', { kind, value }).catch(() => {});
+}
+
+/** Be told when another device wants something. Returns a function that stops listening. */
+export async function onSyncEvent<T>(name: 'pair' | 'begin' | 'merged' | 'done', f: (p: T) => void): Promise<() => void> {
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen<T>('fuwa-sync-' + name, (e) => f(e.payload));
+}
+
+/** The other device's name from a scanned link, or null if it isn't a pairing link. */
+export async function syncReadLink(link: string): Promise<{ name: string; kind?: string } | null> {
+  try {
+    return await invoke<{ name: string; kind?: string } | null>('sync_read_link', { link });
+  } catch {
+    return null;
+  }
+}
+
+/** Pair from a scanned link, or from the 6 digits. Waits for the other device to say yes. */
+export async function syncPair(how: { link: string } | { code: string }): Promise<SyncPeer> {
+  const name = deviceName();
+  try {
+    return 'link' in how ? await invoke<SyncPeer>('sync_pair_link', { link: how.link, name }) : await invoke<SyncPeer>('sync_pair_code', { code: how.code, name });
+  } catch (e) {
+    throw msg(e, "Couldn't pair.");
+  }
+}
+
+/** Start a sync. Returns the other device's data and, when both still have it, what they last agreed on. */
+export async function syncOpen(id: string): Promise<{ data: string; base: string | null }> {
+  try {
+    return await invoke<{ data: string; base: string | null }>('sync_open', { id });
+  } catch (e) {
+    throw msg(e, "Couldn't sync.");
+  }
+}
+
+export async function syncSend(merged: string): Promise<void> {
+  try {
+    await invoke('sync_send', { merged });
+  } catch (e) {
+    throw msg(e, "Couldn't sync.");
+  }
+}
+
+/** Finish a sync. Returns how many files (pictures, sounds) moved. */
+export async function syncFinish(merged: string, wanted: string[] = []): Promise<number> {
+  try {
+    return await invoke<number>('sync_finish', { merged, wanted });
+  } catch (e) {
+    throw msg(e, "Syncing didn't finish.");
+  }
+}
+
+export function syncCancel(): void {
+  if (canSync()) invoke('sync_cancel').catch(() => {});
+}
+
+/** Phone: copy the phone app from the paired PC ("Update from the PC"). Returns where it was saved. */
+export async function syncGetUpdate(id: string, progress: (got: number, total: number) => void): Promise<string> {
+  const { listen } = await import('@tauri-apps/api/event');
+  const stop = await listen<{ got: number; total: number }>('fuwa-sync-update', (e) => progress(Number(e.payload.got) || 0, Number(e.payload.total) || 0));
+  try {
+    return await invoke<string>('sync_get_update', { id });
+  } catch (e) {
+    throw msg(e, "Couldn't get the update from the PC.");
+  } finally {
+    stop();
+  }
+}
+
+/** Android: hand the copied update to Android's installer. 'allow': "Install unknown apps" must be allowed first. */
+export function installUpdate(path: string): 'ok' | 'allow' | 'failed' {
+  const b = (globalThis as unknown as { FuwaUpdate?: { install(p: string): string } }).FuwaUpdate;
+  if (!b || typeof b.install !== 'function') return 'failed';
+  try {
+    const r = b.install(path);
+    return r === 'ok' || r === 'allow' ? r : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
+/** Android: a pairing link the camera opened the app with; picked up once. `scheme` is the app's ("fuwaplan"). */
+export function takePairLink(scheme: string): string | null {
+  const b = (globalThis as unknown as { FuwaPair?: { take(): string } }).FuwaPair;
+  if (!b || typeof b.take !== 'function') return null;
+  try {
+    const link = b.take();
+    return new RegExp(`^${scheme}:\\/\\/pair\\?[A-Za-z0-9=&%._~-]{1,400}$`).test(link) ? link : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Phone: "Scan a code" opens the phone's camera app. False when there's no camera app to open. */
+export function openCamera(): boolean {
+  const b = (globalThis as unknown as { FuwaPair?: { openCamera?(): boolean } }).FuwaPair;
+  if (!b || typeof b.openCamera !== 'function') return false;
+  try {
+    return b.openCamera() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Windows: the tray menu's status line. */
+export function pcTrayStatus(text: string): void {
+  if (onWindowsApp()) invoke('pc_tray_status', { text }).catch(() => {});
+}

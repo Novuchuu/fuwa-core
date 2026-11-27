@@ -1,0 +1,52 @@
+//! Shared native code for the Fuwa apps (Fuwa Focus, Fuwa Note, Fuwa Plan, …).
+//!
+//! - `state`: the app's saved data, one file that is never left half-written.
+//! - `backup`: one backup file a day on the desktop, newest 14 kept.
+//! - `mine`: people's own pictures and sounds, kept as files.
+//! - `p2p`: pairing and syncing with another device on the same Wi-Fi (Noise + SPAKE2, no server).
+//!
+//! Each app calls [`configure`] once at start with its own name, version, data format and ports, so two Fuwa
+//! apps on one computer never answer each other's sync.
+
+use std::sync::OnceLock;
+
+pub mod backup;
+pub mod mine;
+pub mod p2p;
+pub mod state;
+
+/// Who this app is, for syncing and file names.
+#[derive(Debug, Clone)]
+pub struct AppInfo {
+    /// The pairing link scheme, `<scheme>://pair?...` (`fuwaplan`).
+    pub scheme: &'static str,
+    /// The app's slug (`fuwa-plan`): backup file names and the pairing identity.
+    pub slug: &'static str,
+    /// The app's version, sent with every sync so each side knows who could update.
+    pub version: &'static str,
+    /// The shape of the synced data. Bump it whenever that changes: devices only sync with the same format.
+    pub format: u64,
+    /// The TCP port a device listens on for syncing, and the UDP port for finding paired devices.
+    /// Every app has its own pair: Focus 47321/47322, Note 47323/47324 (if set), Plan 47331/47332.
+    pub tcp_port: u16,
+    pub discovery_port: u16,
+}
+
+static APP: OnceLock<AppInfo> = OnceLock::new();
+
+/// Set this app's details. Call once, before anything else here. Later calls are ignored.
+pub fn configure(info: AppInfo) {
+    let _ = APP.set(info);
+}
+
+/// This app's details (a test app if `configure` was never called, as in this crate's own tests).
+pub fn app() -> &'static AppInfo {
+    APP.get_or_init(|| AppInfo {
+        scheme: "fuwatest",
+        slug: "fuwa-test",
+        version: env!("CARGO_PKG_VERSION"),
+        format: 1,
+        tcp_port: 47391,
+        discovery_port: 47392,
+    })
+}

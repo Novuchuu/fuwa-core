@@ -1,0 +1,231 @@
+<script lang="ts">
+  import { onMount, onDestroy } from 'svelte';
+  import { onDesktopApp, syncForget, syncOffer, syncOfferCancel, syncPair, openCamera, type PairOffer } from '../native';
+  import type { Sync } from '../sync.svelte';
+
+  /*
+   * Settings → Sync, the same in every Fuwa app. Paired devices with Sync now (phone) or when they last synced
+   * (PC). Any device can show a pairing code (QR + 6 digits); a phone scans it with its camera or types the digits.
+   * Styled by the app's CSS variables (--card, --bg, --ink, --soft, --rule, --danger).
+   */
+  let { s, appName, what = '' }: { s: Sync; appName: string; what?: string } = $props();
+  const sync = $derived(s.sync);
+  const pc = onDesktopApp();
+  let msg = $state('');
+  let forgetting = $state('');
+
+  let nowMs = $state(Date.now());
+  onMount(() => {
+    s.refreshPeers();
+    const t = setInterval(() => (nowMs = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+
+  const mb = (n: number) => (n / 1048576).toFixed(n < 10 * 1048576 ? 1 : 0);
+  const ahead = $derived(pc ? [] : sync.peers.filter((p) => s.versionState(p) === 'update-me' || s.versionState(p) === 'newer'));
+  const CLOCK_OFF = 300;
+  function clockGap(sec: number): string {
+    const m = Math.round(Math.abs(sec) / 60);
+    return m < 120 ? `${m} minutes` : m < 2880 ? `${Math.round(m / 60)} hours` : `${Math.round(m / 1440)} days`;
+  }
+  function ago(ms: number): string {
+    if (!ms) return 'Not synced yet';
+    const min = Math.floor((nowMs - ms) / 60_000);
+    if (min < 1) return 'Synced just now';
+    if (min < 60) return `Synced ${min} min ago`;
+    const h = Math.floor(min / 60);
+    if (h < 24) return `Synced ${h} h ago`;
+    return 'Synced ' + new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+  function status(p: (typeof sync.peers)[number]): string {
+    if (sync.busy === p.id) return 'Syncing…';
+    const v = s.versionState(p);
+    if (v === 'update-me') return 'Newer version · sync paused';
+    if (v === 'update-them') return `Has ${p.version} · waiting for it to update`;
+    return ago(p.last);
+  }
+
+  async function now(id: string) {
+    msg = '';
+    try {
+      if ((await s.syncWith(id)) === 'done') msg = 'Synced.';
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+  }
+  async function forget(id: string) {
+    forgetting = '';
+    await syncForget(id).catch(() => {});
+    await s.refreshPeers();
+  }
+
+  let offer = $state<PairOffer | null>(null);
+  let until = $state(0);
+  let offerMsg = $state('');
+  const left = $derived(Math.max(0, Math.ceil((until - nowMs) / 1000)));
+  const known = new Set<string>();
+  async function startPairing() {
+    offerMsg = '';
+    sync.peers.forEach((p) => known.add(p.id));
+    try {
+      offer = await syncOffer();
+      until = Date.now() + offer.seconds * 1000;
+    } catch (e) {
+      offerMsg = (e as Error).message;
+    }
+  }
+  function stopPairing() {
+    offer = null;
+    syncOfferCancel();
+  }
+  const justPaired = $derived(offer ? sync.peers.find((p) => !known.has(p.id)) : undefined);
+  $effect(() => {
+    if (justPaired) offer = null;
+  });
+  onDestroy(() => offer && syncOfferCancel());
+
+  function scan() {
+    msg = '';
+    if (!openCamera()) msg = "Couldn't open the camera. Scan the code with your camera app.";
+  }
+
+  let code = $state('');
+  let pairing = $state(false);
+  async function pairCode() {
+    msg = '';
+    pairing = true;
+    try {
+      const p = await syncPair({ code });
+      code = '';
+      await s.refreshPeers();
+      await now(p.id);
+    } catch (e) {
+      msg = (e as Error).message;
+    } finally {
+      pairing = false;
+    }
+  }
+  const okSvg = (svg: string) => /^(<\?xml[^>]*>\s*)?<svg[\s>]/.test(svg) && !/<script|\son\w+=|href/i.test(svg);
+</script>
+
+<div class="fsync">
+  {#if offer}
+    <div class="card pair">
+      {#if pc}<p class="sub">Both on the same Wi-Fi.</p>{/if}
+      {#if okSvg(offer.svg)}<div class="qr" role="img" aria-label="Pairing QR code">{@html offer.svg}</div>{/if}
+      <ol class="steps">
+        <li>Open the other phone's camera</li>
+        <li>Point it at the code</li>
+        <li>Tap <b>Open in {appName}</b></li>
+      </ol>
+      <p class="sub">Or type this in {appName} there:</p>
+      <p class="digits" aria-label="Code {offer.code.split('').join(' ')}">{#each offer.code.split('') as d, i (i)}<span>{d}</span>{/each}</p>
+      {#if left > 0}
+        <p class="sub">Works once, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</p>
+      {:else}
+        <p class="sub">This code ran out. <button class="lnk" type="button" onclick={startPairing}>Make a new one</button></p>
+      {/if}
+      <button class="btn" type="button" onclick={stopPairing}>Cancel</button>
+    </div>
+  {:else}
+    {#each ahead as p (p.id)}
+      {@const must = s.versionState(p) === 'update-me'}
+      {@const u = sync.update?.id === p.id ? sync.update : null}
+      <div class="card ahead">
+        <b>{must ? 'Update to keep syncing' : `${appName} ${p.version} is on ${p.name}`}</b>
+        <p class="sub">{p.name} has {p.version}, this phone has {sync.me.version}.</p>
+        {#if u?.step === 'copying'}
+          <p class="sub">Getting it from {p.name}{u.total ? ` · ${mb(u.got)} of ${mb(u.total)} MB` : '…'}</p>
+          <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={u.total ? Math.round((u.got / u.total) * 100) : 0}><i style="width:{u.total ? (u.got / u.total) * 100 : 0}%"></i></div>
+        {:else if p.apk}
+          <button class="btn dark" type="button" disabled={!!sync.busy} onclick={() => s.updateFromPc(p.id)}>Update from the PC</button>
+          {#if u?.msg}<p class="sub msg" aria-live="polite">{u.msg}</p>{/if}
+        {:else}
+          <p class="sub">Update it the same way you installed this app.</p>
+        {/if}
+      </div>
+    {/each}
+
+    <h3>PAIRED DEVICES</h3>
+    <div class="card list">
+      {#each sync.peers as p (p.id)}
+        <div class="peer">
+          <span class="ic" aria-hidden="true">{p.kind === 'phone' || (pc && p.kind !== 'pc') ? '📱' : '🖥'}</span>
+          <span class="what"><b>{p.name}</b><small>{status(p)}</small></span>
+          {#if !pc}<button class="btn sm" type="button" disabled={!!sync.busy || s.versionState(p) === 'update-me' || s.versionState(p) === 'update-them'} onclick={() => now(p.id)}>Sync now</button>{/if}
+          {#if forgetting === p.id}
+            <button class="lnk danger" type="button" onclick={() => forget(p.id)}>Unpair</button>
+            <button class="lnk" type="button" onclick={() => (forgetting = '')}>Keep</button>
+          {:else}
+            <button class="x" type="button" aria-label="Unpair {p.name}" onclick={() => (forgetting = p.id)}>✕</button>
+          {/if}
+        </div>
+      {:else}
+        <p class="sub pad">Nothing paired yet.</p>
+      {/each}
+    </div>
+    {#each sync.peers.filter((p) => Math.abs(p.skew ?? 0) >= CLOCK_OFF) as p (p.id)}
+      <p class="sub note" role="status">⏰ The clocks here and on {p.name} are {clockGap(p.skew ?? 0)} apart, so things could land on the wrong day. Set both to automatic time.</p>
+    {/each}
+    {#if sync.peers.some((p) => s.versionState(p) === 'update-them')}<p class="sub note">Sync is paused until the other device updates.</p>{/if}
+    {#if msg}<p class="sub msg" aria-live="polite">{msg}</p>{/if}
+
+    {#if !pc}
+      <label class="card toggle"><span><b>Sync on this Wi-Fi</b><small>When you open the app, and every few minutes</small></span><input type="checkbox" checked={sync.auto} onchange={(e) => s.setAuto(e.currentTarget.checked)} /></label>
+    {/if}
+
+    <h3>PAIR A NEW DEVICE</h3>
+    <div class="card padded">
+      <div class="row">
+        <button class="btn dark" type="button" onclick={startPairing}>Show a code</button>
+        {#if !pc}<button class="btn" type="button" onclick={scan}>Scan a code</button>{/if}
+      </div>
+      {#if offerMsg}<p class="sub msg">{offerMsg}</p>{/if}
+      {#if !pc}
+        <form class="row" onsubmit={(e) => { e.preventDefault(); if (code.length === 6) pairCode(); }}>
+          <input class="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" aria-label="6-digit code" bind:value={code} oninput={() => (code = code.replace(/\D/g, '').slice(0, 6))} />
+          <button class="btn" type="submit" disabled={code.length !== 6 || pairing}>{pairing ? 'Check the other device…' : 'Pair'}</button>
+        </form>
+      {/if}
+    </div>
+    {#if what}<p class="sub note">{what}</p>{/if}
+  {/if}
+</div>
+
+<style>
+  .fsync { display: flex; flex-direction: column; gap: 8px; }
+  h3 { margin: 10px 4px 0; font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--soft, #6e6878); }
+  .card { background: var(--card, #fbf8f4); border-radius: 16px; }
+  .padded, .ahead { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .list { overflow: hidden; }
+  .peer { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 12px 0 14px; border-top: 1px solid var(--rule, #ede8ef); }
+  .peer:first-child { border-top: 0; }
+  .ic { font-size: 18px; }
+  .what { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .what b { font-size: 15px; }
+  .what small, .toggle small { font-size: 12px; color: var(--soft, #6e6878); }
+  .sub { margin: 0; font-size: 13px; color: var(--soft, #6e6878); }
+  .pad { padding: 16px 14px; }
+  .note { padding: 0 4px; }
+  .msg { padding: 0 4px; color: var(--ink, #3b3744); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { height: 44px; padding: 0 16px; border-radius: 14px; border: 0; background: var(--bg, #f4f0eb); color: var(--ink, #3b3744); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+  .btn.sm { height: 36px; padding: 0 12px; font-size: 13px; }
+  .btn.dark { background: var(--ink, #3b3744); color: var(--card, #fbf8f4); }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .lnk { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 800; color: var(--ink, #3b3744); cursor: pointer; padding: 6px; }
+  .lnk.danger { color: var(--danger, #c0392b); }
+  .x { width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--bg, #f4f0eb); font-size: 12px; color: var(--soft, #6e6878); cursor: pointer; }
+  .toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; cursor: pointer; }
+  .toggle span { display: flex; flex-direction: column; }
+  .toggle input { width: 22px; height: 22px; accent-color: var(--ink, #3b3744); }
+  .code { flex: 1; min-width: 0; height: 44px; border: 0; border-radius: 14px; background: var(--bg, #f4f0eb); padding: 0 14px; font: inherit; font-size: 18px; letter-spacing: 4px; color: var(--ink, #3b3744); }
+  .pair { padding: 16px; display: grid; justify-items: center; gap: 10px; text-align: center; }
+  .qr { width: 220px; max-width: 70vw; background: #fff; border-radius: 14px; padding: 10px; }
+  .qr :global(svg) { width: 100%; height: auto; display: block; }
+  .steps { text-align: left; margin: 0; padding-left: 1.3em; line-height: 1.7; font-size: 14px; }
+  .digits { display: flex; gap: 6px; margin: 0; }
+  .digits span { width: 34px; height: 44px; display: grid; place-items: center; border-radius: 10px; background: var(--bg, #f4f0eb); font-size: 1.4rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; border-radius: 3px; background: var(--rule, #ede8ef); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--ink, #3b3744); }
+</style>
