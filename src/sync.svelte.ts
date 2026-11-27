@@ -62,28 +62,9 @@ export interface SyncState {
   auto: boolean;
 }
 
-/** "0.10.2" > "0.9.0". Compares the dotted numbers; anything else counts as 0. */
-export function newerVersion(a: string, b: string): boolean {
-  const pa = a.split(/[.-]/).map((x) => parseInt(x, 10) || 0);
-  const pb = b.split(/[.-]/).map((x) => parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
-  }
-  return false;
-}
-
-/**
- * How another device's version stands against this one's. 'update-me': it has a newer data format, so this
- * device must update to sync. 'update-them': it has an older format and must update. 'newer': same format, a
- * newer app it can hand over. '' when nothing needs saying.
- */
-export function versionState(p: SyncPeer, me: { version: string; format: number }): 'update-me' | 'update-them' | 'newer' | '' {
-  if (!p.format || !p.version) return '';
-  if (p.format > me.format) return 'update-me';
-  if (p.format < me.format) return 'update-them';
-  if (p.apk && me.version && newerVersion(p.version, me.version)) return 'newer';
-  return '';
-}
+/* Version checks live in versions.ts (plain functions, easy to test); sync code and screens import them from here too. */
+export { newerVersion, versionState, newestElsewhere, olderElsewhere, type Newest } from './versions';
+import { versionState } from './versions';
 
 export function createSync<D>(a: SyncAdapter<D>) {
   const AUTO_KEY = `fuwa-sync-auto:${a.appName}`;
@@ -279,7 +260,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
     }
   }
 
-  return { sync, setAuto, refreshPeers, syncWith, autoSyncNow, startAutoSync, startSyncHost, answerPair, updateFromPc, versionState: (p: SyncPeer) => versionState(p, sync.me) };
+  return { appName: a.appName, sync, setAuto, refreshPeers, syncWith, autoSyncNow, startAutoSync, startSyncHost, answerPair, updateFromPc, versionState: (p: SyncPeer) => versionState(p, sync.me) };
 }
 
 export type Sync = ReturnType<typeof createSync>;
