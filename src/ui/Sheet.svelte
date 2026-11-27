@@ -45,7 +45,7 @@
 
 <style>
   .dim { position: fixed; inset: 0; z-index: 40; background: rgba(59, 55, 68, 0.35); animation: fade 0.18s ease-out; }
-  .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 41; max-height: 86vh; display: flex; flex-direction: column; margin: 0 auto; max-width: 560px; background: var(--card, #fbf8f4); border-radius: 24px 24px 0 0; box-shadow: 0 -10px 30px rgba(59, 55, 68, 0.18); animation: up 0.22s cubic-bezier(0.2, 0.8, 0.3, 1); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 41; max-height: 86vh; display: flex; flex-direction: column; margin: 0 auto; max-width: 560px; background: var(--card-solid, var(--card, #fbf8f4)); border-radius: 24px 24px 0 0; box-shadow: 0 -10px 30px rgba(59, 55, 68, 0.18); animation: up 0.22s cubic-bezier(0.2, 0.8, 0.3, 1); padding-bottom: env(safe-area-inset-bottom, 0px); }
   .sheet.tall { height: 86vh; }
   .grab { display: flex; justify-content: center; padding: 10px 0 6px; touch-action: none; cursor: grab; }
   .grab span { width: 40px; height: 5px; border-radius: 3px; background: var(--rule-strong, #d9d2dd); }

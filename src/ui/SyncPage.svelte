@@ -195,7 +195,7 @@
 <style>
   .fsync { display: flex; flex-direction: column; gap: 8px; }
   h3 { margin: 10px 4px 0; font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--soft, #6e6878); }
-  .card { background: var(--card, #fbf8f4); border-radius: 16px; }
+  .card { background: var(--card-solid, var(--card, #fbf8f4)); border-radius: 16px; }
   .padded, .ahead { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .list { overflow: hidden; }
   .peer { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 12px 0 14px; border-top: 1px solid var(--rule, #ede8ef); }
@@ -211,7 +211,7 @@
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
   .btn { height: 44px; padding: 0 16px; border-radius: 14px; border: 0; background: var(--bg, #f4f0eb); color: var(--ink, #3b3744); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
   .btn.sm { height: 36px; padding: 0 12px; font-size: 13px; }
-  .btn.dark { background: var(--ink, #3b3744); color: var(--card, #fbf8f4); }
+  .btn.dark { background: var(--ink, #3b3744); color: var(--card-solid, var(--card, #fbf8f4)); }
   .btn:disabled { opacity: 0.5; cursor: default; }
   .lnk { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 800; color: var(--ink, #3b3744); cursor: pointer; padding: 6px; }
   .lnk.danger { color: var(--danger, #c0392b); }

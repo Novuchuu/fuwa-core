@@ -31,7 +31,7 @@
     g.style.cssText += `;position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;margin:0;box-sizing:border-box;pointer-events:none;transform:scale(1.03);`;
     g.classList.add('heldGhost');
     el.appendChild(g);
-    if (getComputedStyle(g).backgroundColor === 'rgba(0, 0, 0, 0)') g.style.background = 'var(--card)';
+    if (getComputedStyle(g).backgroundColor === 'rgba(0, 0, 0, 0)') g.style.background = 'var(--card-solid, var(--card))';
     return { destroy: () => g.remove() };
   }
 
@@ -72,7 +72,7 @@
 <style>
   .holdBack { position: fixed; inset: 0; z-index: 60; background: rgba(59, 55, 68, 0.35); animation: fadeIn 0.15s ease-out; }
   .ghostWrap :global(.heldGhost) { box-shadow: 0 10px 30px rgba(59, 55, 68, 0.25); transition: transform 0.15s; }
-  .holdMenu { position: fixed; z-index: 61; display: flex; flex-direction: column; padding: 6px; border-radius: 16px; background: var(--card, #fbf8f4); box-shadow: 0 10px 30px rgba(59, 55, 68, 0.2); animation: pop 0.15s ease-out; }
+  .holdMenu { position: fixed; z-index: 61; display: flex; flex-direction: column; padding: 6px; border-radius: 16px; background: var(--card-solid, var(--card, #fbf8f4)); box-shadow: 0 10px 30px rgba(59, 55, 68, 0.2); animation: pop 0.15s ease-out; }
   .holdMenu button { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 12px; border: 0; border-radius: 10px; background: none; text-align: left; font: inherit; font-size: 15px; font-weight: 700; color: var(--ink, #3b3744); cursor: pointer; }
   .holdMenu button:hover, .holdMenu button:focus-visible { background: var(--accent-soft, #f4e6ea); outline: none; }
   .holdMenu button.danger { color: var(--danger, #c0392b); }

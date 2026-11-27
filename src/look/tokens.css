@@ -1,0 +1,58 @@
+/*
+ * The Fuwa look: colour tokens for every built-in theme, plus the two font stacks. Taken from Fuwa Focus 0.5.0
+ * app.css; fuwa-style-guide.md explains what each token is for.
+ *
+ * Use it from an app's app.css, before the app's own rules:
+ *   @import "@fontsource/shippori-mincho/latin-400.css";  (the fonts stay in the app, see README)
+ *   @import "@fuwa/core/look/tokens.css";
+ * Pick a theme with data-skin on <html> ("bouquet" is the default). A theme someone made gets
+ * data-skin="custom" and its colours from tokens() in themes.ts, set on <html> as inline CSS variables.
+ */
+:root{
+  color-scheme:light;
+  --bg:radial-gradient(900px 600px at 15% 0%,#ffffff 0%,transparent 60%),radial-gradient(700px 500px at 100% 30%,#e9efec 0%,transparent 65%),#f1f2f5;
+  --card:#fbfbfdcc; --card-solid:#fbfbfd;
+  --ink:#2c2b36; --ink-soft:#5f5d6e; --rule:#d9d9e2; --rule-strong:#c9c9cd;
+  --accent:#4c7d67; --accent-ink:#ffffff; --accent-soft:#dcebe3;
+  --mark:#6b5a9c;
+  --line:#8d9a96; --leaf:#cfe3d8; --petal:#ffffff;
+  --g0:#dfe0e7; --g1:#cfe3d8; --g2:#9cc4ae; --g3:#5f9079;
+  --danger:#b4534a;
+  --pic:color-mix(in srgb,var(--accent-soft) 65%,var(--card-solid));
+  --display:"Shippori Mincho","Hiragino Mincho ProN","Yu Mincho",Georgia,serif;
+  --body:"Zen Maru Gothic","Hiragino Maru Gothic ProN","Segoe UI",system-ui,sans-serif;
+  /* The older name fuwa-core's screens used for --ink-soft. It follows whichever theme is on. */
+  --soft:var(--ink-soft);
+}
+:root[data-skin="carnation"]{
+  --bg:linear-gradient(115deg,#ffffff00 0 38%,#ffffff99 38% 52%,#ffffff00 52%),radial-gradient(800px 500px at 0% 0%,#d9d7e6 0%,transparent 70%),#eceaf2;
+  --card:#f8f7fbcc; --card-solid:#f8f7fb;
+  --ink:#33314a; --ink-soft:#5d5a78; --rule:#d5d2e2; --rule-strong:#c9c7d1;
+  --accent:#6a6596; --accent-ink:#ffffff; --accent-soft:#e1dfee;
+  --mark:#55507f;
+  --line:#9a97b4; --leaf:#d5d2e6; --petal:#f6f5fa;
+  --g0:#e3e1ec; --g1:#cfcbe2; --g2:#a7a1c8; --g3:#746ea0;
+  --danger:#b4534a;
+}
+:root[data-skin="night"]{
+  color-scheme:dark;
+  --bg:radial-gradient(900px 600px at 10% 0%,#22302a 0%,transparent 65%),radial-gradient(700px 600px at 100% 60%,#272338 0%,transparent 70%),#15171b;
+  --card:#202329d9; --card-solid:#202329;
+  --ink:#ecebf2; --ink-soft:#b3b2c2; --rule:#363944; --rule-strong:#595b61;
+  --accent:#8cc4a8; --accent-ink:#132019; --accent-soft:#2b3d34;
+  --mark:#c0b1f0;
+  --line:#7f9a8d; --leaf:#2f4a3d; --petal:#2a2d35;
+  --g0:#2c2f36; --g1:#2f4a3d; --g2:#4f8a6c; --g3:#8cc4a8;
+  --danger:#e8877c;
+}
+:root[data-skin="everscape"]{
+  color-scheme:dark;
+  --bg:linear-gradient(180deg,#24131d 0%,#3f1b29 60%,#6e2c33 100%);
+  --card:#241019b3; --card-solid:#2d1620;
+  --ink:#ffeadd; --ink-soft:#ecc6b8; --rule:#7a4048; --rule-strong:#93545b;
+  --accent:#ff9466; --accent-ink:#2a1218; --accent-soft:#6a2c33;
+  --mark:#ffc38f;
+  --line:#f3b79c; --leaf:#8a3a3c; --petal:#4a1f2c;
+  --g0:#4a232e; --g1:#8a3b3b; --g2:#d8683f; --g3:#ffb072;
+  --danger:#e8877c;
+}
