@@ -93,7 +93,8 @@ export function mergeList(base: Rec[] | null, mine: Rec[], theirs: Rec[]): Rec[]
 }
 
 /** Merge two devices' data. `base` is what both had after their last sync (null: never synced, or lost). */
-export function merge3<T extends Record<string, unknown>>(base: T | null, mine: T, theirs: T, spec: MergeSpec): T {
+export function merge3<T extends object>(baseT: T | null, mineT: T, theirsT: T, spec: MergeSpec): T {
+  const base = baseT as Record<string, unknown> | null, mine = mineT as Record<string, unknown>, theirs = theirsT as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
     if (spec.lists.includes(k)) {

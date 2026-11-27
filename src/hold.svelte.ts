@@ -10,7 +10,7 @@
  * opens the menu.
  *
  * Things inside other pressable things (a due row inside a shift) answer for themselves: the outer one ignores
- * presses that start on an inner one. A finger that moves (scrolling) is never a tap or a hold.
+ * presses that start on an inner one, or on a button inside it. A finger that moves (scrolling) is never a tap or a hold.
  */
 import { tick } from './native';
 
@@ -54,7 +54,13 @@ export function press(node: HTMLElement, initial: PressOpts) {
   node.dataset.press = '';
   node.classList.add('pressable');
 
-  const mine = (e: Event) => (e.target as Element | null)?.closest?.('[data-press]') === node;
+  /* Presses on an inner pressable, or on a button inside (a tick-off circle), are theirs, not this one's. */
+  const mine = (e: Event) => {
+    const t = e.target as Element | null;
+    if (t?.closest?.('[data-press]') !== node) return false;
+    const ctl = t.closest('button, a, input, textarea, select, label');
+    return !ctl || ctl === node || !node.contains(ctl);
+  };
   const stop = () => {
     if (timer) clearTimeout(timer);
     timer = null;
