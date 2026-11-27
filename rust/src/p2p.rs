@@ -28,6 +28,15 @@
 //! one connecting. With every device syncing with whichever others are around, changes travel across all of
 //! them, like a small mesh: a note written on one phone reaches the PC through another phone. Each side tells
 //! the other the port it listens on (0 if none) and whether it's a phone or a computer.
+//!
+//! Introductions (pairing through a device you already trust): at pairing and at every sync, each side also
+//! sends the list of devices it's paired with (their ids, names and public keys) and the devices that were
+//! forgotten. The other side adds the ones it doesn't know yet, so pairing the tablet with the PC also pairs it
+//! with the phone the PC already knows, with no code. This is safe because a list is only taken from a device
+//! that has already proven it is one of yours (its key is saved), and each entry is a full public key: a device
+//! added this way still has to prove it holds that key, like any paired device. Forgetting a device leaves a
+//! note ("gone", with the time) that travels the same way, so the others drop it too instead of adding it back.
+//! Pairing it again with a code is newer than the note, so that wins.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -162,7 +171,25 @@ pub struct Peer {
     /// "phone" or "pc" ("" from before devices said, which on a phone means the PC it paired with).
     #[serde(default)]
     pub kind: String,
+    /// When it joined your devices (ms): when it was paired with a code, on the device it paired with. Passed along
+    /// with introductions; a "gone" note only removes a device that joined before it. 0 from before introductions.
+    #[serde(default)]
+    pub since: u64,
+    /// The name of the device that introduced it, "" when it was paired here with a code.
+    #[serde(default)]
+    pub via: String,
 }
+
+/// A device that was forgotten, and when (ms). Kept and passed along so the others drop it too.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Gone {
+    pub id: String,
+    pub at: u64,
+}
+
+/// At most this many paired devices are taken from introductions, and this many "gone" notes kept.
+const MAX_PEERS: usize = 64;
+const MAX_GONE: usize = 256;
 
 /// What this device is, as told to the others.
 pub const MY_KIND: &str = if cfg!(any(target_os = "android", target_os = "ios")) { "phone" } else { "pc" };
@@ -208,12 +235,143 @@ pub fn remember(dir: &Path, p: Peer) -> Res<()> {
     save_peers(dir, &list)
 }
 
+/// Unpair: drop the device here, and leave a "gone" note that the other devices pick up at their next sync.
 pub fn forget(dir: &Path, id: &str) -> Res<()> {
     let mut list = peers(dir);
     list.retain(|x| x.id != id);
     save_peers(dir, &list)?;
     let _ = std::fs::remove_file(base_path(dir, id));
+    if safe_id(id) {
+        let mut g = gone(dir);
+        note_gone(&mut g, id, now_ms());
+        save_gone(dir, &g)?;
+    }
     Ok(())
+}
+
+/* ---------- introductions: pairing through a device you already trust ---------- */
+
+fn gone_path(dir: &Path) -> PathBuf {
+    dir.join("gone.json")
+}
+
+pub fn gone(dir: &Path) -> Vec<Gone> {
+    std::fs::read(gone_path(dir)).ok().and_then(|b| serde_json::from_slice::<Vec<Gone>>(&b).ok()).unwrap_or_default()
+}
+
+fn save_gone(dir: &Path, list: &[Gone]) -> Res<()> {
+    std::fs::create_dir_all(dir).map_err(err)?;
+    let tmp = dir.join("gone.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(list).map_err(err)?).map_err(err)?;
+    std::fs::rename(&tmp, gone_path(dir)).map_err(err)
+}
+
+/// Add a "gone" note (keeping the newest time for a device), dropping the oldest notes past MAX_GONE.
+fn note_gone(list: &mut Vec<Gone>, id: &str, at: u64) -> bool {
+    if let Some(g) = list.iter_mut().find(|g| g.id == id) {
+        if at <= g.at {
+            return false;
+        }
+        g.at = at;
+    } else {
+        list.push(Gone { id: id.to_string(), at });
+    }
+    list.sort_by(|a, b| b.at.cmp(&a.at));
+    list.truncate(MAX_GONE);
+    true
+}
+
+/// What this device tells a paired device about the others: who it's paired with, and who was forgotten.
+/// Goes into the "hello", "data", "version" and "paired" messages as `peers` and `gone`.
+fn introductions(dir: &Path) -> (Value, Value) {
+    let list: Vec<Value> = peers(dir)
+        .into_iter()
+        .map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "kind": p.kind, "host": p.host, "port": p.port, "since": p.since}))
+        .collect();
+    (Value::Array(list), serde_json::to_value(gone(dir)).unwrap_or(Value::Null))
+}
+
+/// Add `peers` and `gone` to a message head.
+fn with_intros(dir: &Path, mut head: Value) -> Value {
+    let (p, g) = introductions(dir);
+    if let Some(o) = head.as_object_mut() {
+        o.insert("peers".into(), p);
+        o.insert("gone".into(), g);
+    }
+    head
+}
+
+/// Take the introductions in a message from `from` (a device already proven to be paired: its key matched).
+/// `me` is this device's id. Devices it doesn't know yet are added, with `via` set to `from_name`; devices it
+/// says were forgotten are dropped, unless they joined after that. Nothing here can change the key of a device
+/// already known, and nothing is taken about this device itself or about `from`.
+fn take_introductions(dir: &Path, me: &str, from: &str, from_name: &str, h: &Value) {
+    let now = now_ms();
+    // A time from another device's clock, kept from running ahead of ours (a note dated years ahead would
+    // otherwise beat every later pairing).
+    let sane = |t: u64| t.min(now + 86_400_000);
+    let mut list = peers(dir);
+    let mut notes = gone(dir);
+    let (mut peers_changed, mut gone_changed) = (false, false);
+
+    for g in h.get("gone").and_then(Value::as_array).map(|a| &a[..]).unwrap_or(&[]).iter().take(MAX_GONE) {
+        let (Some(id), Some(at)) = (g.get("id").and_then(Value::as_str), g.get("at").and_then(Value::as_u64)) else { continue };
+        if !safe_id(id) || id == me || id == from {
+            continue;
+        }
+        let at = sane(at);
+        gone_changed |= note_gone(&mut notes, id, at);
+        if let Some(i) = list.iter().position(|p| p.id == id && p.since < at) {
+            list.remove(i);
+            let _ = std::fs::remove_file(base_path(dir, id));
+            peers_changed = true;
+        }
+    }
+
+    for e in h.get("peers").and_then(Value::as_array).map(|a| &a[..]).unwrap_or(&[]).iter().take(MAX_PEERS) {
+        let (Some(id), Some(key)) = (e.get("id").and_then(Value::as_str), e.get("key").and_then(Value::as_str)) else { continue };
+        // The id must be the one its key gives, so an entry can't pose as another device.
+        let Some(raw) = unhex(key).filter(|k| k.len() == 32) else { continue };
+        if !safe_id(id) || device_id(&raw) != id || id == me || id == from {
+            continue;
+        }
+        let key = hex(&raw);
+        let since = e.get("since").and_then(Value::as_u64).map_or(0, |t| t.min(now));
+        if notes.iter().any(|g| g.id == id && g.at >= since) {
+            continue;
+        }
+        if let Some(p) = list.iter_mut().find(|p| p.id == id) {
+            if p.key == key && since > p.since {
+                p.since = since;
+                peers_changed = true;
+            }
+            continue;
+        }
+        if list.len() >= MAX_PEERS {
+            continue;
+        }
+        let host = e.get("host").and_then(Value::as_str).filter(|h| h.parse().is_ok_and(is_local)).unwrap_or("").to_string();
+        let port = their_port(e);
+        list.push(Peer {
+            id: id.to_string(),
+            name: clean_name(e.get("name").and_then(Value::as_str), "Device"),
+            key,
+            host,
+            port,
+            kind: their_kind(e),
+            since,
+            via: clean_name(Some(from_name), "another device"),
+            ..Default::default()
+        });
+        peers_changed = true;
+    }
+
+    if peers_changed {
+        let _ = save_peers(dir, &list);
+    }
+    if gone_changed {
+        let _ = save_gone(dir, &notes);
+    }
 }
 
 fn touch(dir: &Path, id: &str, host: Option<(String, u16)>) {
@@ -790,8 +948,10 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
                 c.send(&json!({"t": "no"}), &[])?;
                 return Ok(());
             }
-            remember(&st.dir, Peer { id: id.clone(), name, key: hex(&c.remote), host: peer_ip, port, kind, ..Default::default() })?;
-            c.send(&json!({"t": "paired", "name": st.name(), "id": keys.id(), "kind": MY_KIND}), &[])?;
+            remember(&st.dir, Peer { id: id.clone(), name: name.clone(), key: hex(&c.remote), host: peer_ip, port, kind, since: now_ms(), ..Default::default() })?;
+            // Tell it about this device's other devices first, so they aren't sent back to it as new.
+            c.send(&with_intros(&st.dir, json!({"t": "paired", "name": st.name(), "id": keys.id(), "kind": MY_KIND})), &[])?;
+            take_introductions(&st.dir, &keys.id(), &id, &name, &h);
             Ok(())
         }
         b"SYNC" | b"UPDT" => {
@@ -805,7 +965,7 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
             if mode.as_slice() == b"UPDT" {
                 return send_update(ui, &mut c);
             }
-            let result = host_sync(st, ui, &mut c, &id);
+            let result = host_sync(st, ui, &mut c, &id, &keys.id(), &known.map(|p| p.name).unwrap_or_default());
             ui.done(&id, result.is_ok(), result.as_ref().map_or(0, |r| r.0));
             if let Ok((_, port)) = result {
                 touch(&st.dir, &id, Some((peer_ip, port)));
@@ -817,8 +977,18 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
 }
 
 /// Returns how many files moved, and the port the other device listens on (0 if it doesn't).
-fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str) -> Res<(usize, u16)> {
+fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, their_name: &str) -> Res<(usize, u16)> {
     let (h, _) = c.expect("hello")?;
+    // Answer with this device's list as it was, then take theirs.
+    let intros = introductions(&st.dir);
+    take_introductions(&st.dir, me, id, their_name, &h);
+    let add = |mut head: Value| {
+        if let Some(o) = head.as_object_mut() {
+            o.insert("peers".into(), intros.0.clone());
+            o.insert("gone".into(), intros.1.clone());
+        }
+        head
+    };
     let their_listen = their_port(&h);
     note_kind(&st.dir, id, &their_kind(&h));
     let (version, format) = their_version(&h);
@@ -826,14 +996,14 @@ fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str) -> Res<(usiz
     let apk = ui.phone_app().is_some();
     if format != crate::app().format {
         // Different data formats: nothing is exchanged. Each side shows who needs to update.
-        c.send(&json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "now": now_ms(), "best": best_known(&st.dir)}), &[])?;
+        c.send(&add(json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "now": now_ms(), "best": best_known(&st.dir)})), &[])?;
         return Err("different version".into());
     }
     let Some(data) = ui.begin(id) else {
         c.send(&json!({"t": "busy"}), &[])?;
         return Err("busy".into());
     };
-    c.send(&json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND}), data.as_bytes())?;
+    c.send(&add(json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND})), data.as_bytes())?;
     let (h, merged) = c.recv()?;
     match h.get("t").and_then(Value::as_str) {
         Some("merged") => {}
@@ -923,14 +1093,15 @@ pub fn pair(dir: &Path, keys: &Keys, t: &Target, my_name: &str) -> Res<Peer> {
     if !t.key.is_empty() && hex(&Sha256::digest(&c.remote)[..16]) != t.key {
         return Err("That isn't the device the code came from.".into());
     }
-    c.send(&json!({"t": "hello", "name": my_name, "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND}), &[])?;
+    c.send(&with_intros(dir, json!({"t": "hello", "name": my_name, "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND})), &[])?;
     // The PC is asking its person "Pair with this phone?"; give them time.
     c.s.set_read_timeout(Some(Duration::from_secs(120))).map_err(err)?;
     let (h, _) = c.expect("paired")?;
     let name = clean_name(h.get("name").and_then(Value::as_str), "PC");
     let kind = their_kind(&h);
-    let p = Peer { id: device_id(&c.remote), name, key: hex(&c.remote), host: t.host.clone(), port: t.port, kind, ..Default::default() };
+    let p = Peer { id: device_id(&c.remote), name, key: hex(&c.remote), host: t.host.clone(), port: t.port, kind, since: now_ms(), ..Default::default() };
     remember(dir, p.clone())?;
+    take_introductions(dir, &keys.id(), &p.id, &p.name, &h);
     Ok(p)
 }
 
@@ -1012,11 +1183,15 @@ fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan
 
 pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let (peer, mut c, host) = reach(dir, keys, peer_id, b"SYNC")?;
-    c.send(&json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND}), &[])?;
+    c.send(&with_intros(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND})), &[])?;
     // The PC saves first, which can take a moment.
-    let (h, data) = c.recv()?;
+    let (h, data) = match c.recv() {
+        Ok(r) => r,
+        Err(e) => return Err(not_known_yet(&peer).unwrap_or(e)),
+    };
     let t = h.get("t").and_then(Value::as_str);
     if t == Some("version") || t == Some("data") {
+        take_introductions(dir, &keys.id(), &peer.id, &peer.name, &h);
         let (version, format) = their_version(&h);
         let apk = h.get("apk").and_then(Value::as_bool).unwrap_or(false);
         note_version(dir, &peer.id, &version, format, apk, their_skew(&h), their_best(&h));
@@ -1028,6 +1203,11 @@ pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
         }
     }
     if t != Some("data") {
+        if t == Some("error") {
+            if let Some(m) = not_known_yet(&peer) {
+                return Err(m);
+            }
+        }
         return Err(reply_error(&h));
     }
     note_kind(dir, &peer.id, &their_kind(&h));
@@ -1035,6 +1215,12 @@ pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let base = if !theirs.is_empty() && base_fp(dir, &peer.id) == theirs { read_base(dir, &peer.id) } else { None };
     let data = String::from_utf8(data).map_err(err)?;
     Ok((Session { peer, c, host }, Opened { data, base }))
+}
+
+/// A device that was introduced and has never synced with this one may not have heard of this one yet (it hears
+/// at its own next sync with a device that knows both). Say that, rather than "Pair again".
+fn not_known_yet(peer: &Peer) -> Option<String> {
+    (!peer.via.is_empty() && peer.last == 0).then(|| format!("{} doesn't know this device yet. It will after it syncs with {}.", peer.name, peer.via))
 }
 
 /// Send the merged data. Once this returns, the PC has applied it, and the phone should apply it too.
@@ -1351,6 +1537,110 @@ mod tests {
         assert_eq!(st_b.name(), "Pixel 9");
         st_a.stop.store(true, Ordering::Relaxed);
         st_b.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Pair `who` (a listening test device) with `with` using a code `with` shows. Returns the peer `who` saved.
+    fn pair_with(who: &(Arc<HostState>, Keys), with: &(Arc<HostState>, Keys, u16), name: &str) -> Peer {
+        let offer = with.0.offer(&with.1).unwrap();
+        let t = Target { host: "127.0.0.1".into(), port: with.2, code: offer.code, key: String::new(), name: String::new(), kind: String::new() };
+        pair(&who.0.dir, &who.1, &t, name).unwrap()
+    }
+
+    /// Point `dir`'s saved copy of `id` at this machine and `port` (tests share one listening port, see above).
+    fn aim(dir: &Path, id: &str, port: u16) {
+        let mut p = peers(dir).into_iter().find(|p| p.id == id).unwrap();
+        p.host = "127.0.0.1".into();
+        p.port = port;
+        remember(dir, p).unwrap();
+    }
+
+    fn sync_once(dir: &Path, k: &Keys, id: &str) -> Res<()> {
+        let (mut s, _) = open(dir, k, id)?;
+        send_merged(&mut s, "{}")?;
+        finish(dir, &dir.join("mine"), s, "{}", &[]).map(|_| ())
+    }
+
+    #[test]
+    fn pairing_with_one_device_introduces_the_others() {
+        let (pc, _a, _ad, pc_port, pc_keys) = start("intro-pc", true);
+        let (phone, _b, _bd, phone_port, phone_keys) = start("intro-phone", true);
+        let (tab, _c, _cd, tab_port, tab_keys) = start("intro-tab", true);
+        pc.set_name("Desk PC");
+        let pc3 = (pc.clone(), keys(&_ad).unwrap(), pc_port);
+
+        // The phone pairs with the PC, then the tablet does.
+        pair_with(&(phone.clone(), keys(&_bd).unwrap()), &pc3, "Pixel");
+        pair_with(&(tab.clone(), keys(&_cd).unwrap()), &pc3, "Tablet");
+
+        // The tablet now knows the phone, through the PC, with the phone's real key.
+        let ph = peers(&tab.dir).into_iter().find(|p| p.id == phone_keys.id()).expect("introduced at pairing");
+        assert_eq!((ph.via.as_str(), ph.key.clone()), ("Desk PC", hex(&phone_keys.public)));
+        // The phone doesn't yet: it hears at its next sync with the PC. Until then it turns the tablet away,
+        // and the tablet says why instead of "Pair again".
+        aim(&tab.dir, &phone_keys.id(), phone_port);
+        let e = sync_once(&tab.dir, &tab_keys, &phone_keys.id()).unwrap_err();
+        assert!(e.contains("doesn't know this device yet") && e.contains("Desk PC"), "{e}");
+
+        aim(&phone.dir, &pc_keys.id(), pc_port);
+        sync_once(&phone.dir, &phone_keys, &pc_keys.id()).unwrap();
+        let t = peers(&phone.dir).into_iter().find(|p| p.id == tab_keys.id()).expect("introduced at sync");
+        assert_eq!(t.via, "Desk PC");
+
+        // Now the tablet and the phone sync with each other directly, either way round, with no code.
+        sync_once(&tab.dir, &tab_keys, &phone_keys.id()).unwrap();
+        aim(&phone.dir, &tab_keys.id(), tab_port);
+        sync_once(&phone.dir, &phone_keys, &tab_keys.id()).unwrap();
+
+        // Forgetting the phone on the tablet spreads: the PC drops it at the tablet's next sync...
+        forget(&tab.dir, &phone_keys.id()).unwrap();
+        aim(&tab.dir, &pc_keys.id(), pc_port);
+        sync_once(&tab.dir, &tab_keys, &pc_keys.id()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!peers(&pc.dir).iter().any(|p| p.id == phone_keys.id()), "the PC forgot it too");
+        // ...and the phone can't sync with the PC any more, nor does the PC hand the phone back to the tablet.
+        assert!(sync_once(&phone.dir, &phone_keys, &pc_keys.id()).is_err());
+        sync_once(&tab.dir, &tab_keys, &pc_keys.id()).unwrap();
+        assert!(!peers(&tab.dir).iter().any(|p| p.id == phone_keys.id()));
+
+        // Pairing the phone again with a code is newer than the note, so it's back, and introduced again.
+        std::thread::sleep(Duration::from_millis(5));
+        pair_with(&(phone.clone(), keys(&_bd).unwrap()), &pc3, "Pixel");
+        sync_once(&tab.dir, &tab_keys, &pc_keys.id()).unwrap();
+        assert!(peers(&tab.dir).iter().any(|p| p.id == phone_keys.id()), "re-paired, so introduced again");
+        for st in [pc, phone, tab] {
+            st.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn introductions_that_lie_are_ignored() {
+        let dir = tmp("intro-lies");
+        let me = keys(&dir.join("me")).unwrap();
+        let friend = keys(&dir.join("friend")).unwrap();
+        let other = keys(&dir.join("other")).unwrap();
+        remember(&dir, Peer { id: friend.id(), name: "PC".into(), key: hex(&friend.public), since: 5, ..Default::default() }).unwrap();
+        let h = json!({"peers": [
+            // An id that isn't the one its key gives: refused.
+            {"id": friend.id(), "name": "x", "key": hex(&other.public)},
+            {"id": "00112233aabbccdd", "name": "x", "key": hex(&other.public)},
+            // This device itself, and a key that isn't a key: refused.
+            {"id": me.id(), "name": "me", "key": hex(&me.public)},
+            {"id": other.id(), "name": "x", "key": "zz"},
+            // A real one, with a name that tries to hide text and a host on the internet.
+            {"id": other.id(), "name": "Tab\u{202E}let", "key": hex(&other.public), "host": "8.8.8.8", "port": 9, "kind": "phone", "since": 7}
+        ], "gone": [
+            // Notes about this device or the sender are ignored; a note dated far ahead is pulled back to now.
+            {"id": me.id(), "at": 1}, {"id": friend.id(), "at": u64::MAX}, {"id": "ffeeddccbbaa0099", "at": u64::MAX}
+        ]});
+        take_introductions(&dir, &me.id(), &friend.id(), "PC", &h);
+        let list = peers(&dir);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].key, hex(&friend.public), "a known device's key never changes");
+        let o = &list[1];
+        assert_eq!((o.id.clone(), o.name.as_str(), o.host.as_str(), o.via.as_str(), o.kind.as_str(), o.since), (other.id(), "Tab let", "", "PC", "phone", 7));
+        let g = gone(&dir);
+        assert_eq!(g.len(), 1);
+        assert!(g[0].at <= now_ms() + 86_400_000);
     }
 
     #[test]

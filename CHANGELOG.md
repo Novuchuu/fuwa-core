@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 (27 November 2026)
+- Pairing through a device you already trust: at pairing and at every sync, paired devices tell each other which
+  other devices they're paired with (id, name and public key). A device they don't know yet is added with no code,
+  so pairing the tablet with the PC also pairs it with the phone the PC knows. It still has to prove it holds
+  that key at every sync. Works the same in every app on fuwa-core.
+- Forgetting a device now spreads: a "gone" note (`sync/gone.json`) travels the same way, so every device drops
+  it rather than adding it back. Pairing it again with a code is newer than the note, so that wins.
+- Paired devices have `since` (when they joined) and `via` (who introduced them, '' when paired with a code).
+- A device that was introduced but hasn't heard of this one yet says so ("… doesn't know this device yet. It will
+  after it syncs with Desk PC.") instead of "Pair again".
+
 ## 0.3.0 (27 November 2026)
 - `ui/UpdateBanner.svelte`: the small "has a newer version" card from Fuwa Focus, for every app. Shows when a
   paired device has a newer version (Update / Later), when this PC's project folder has a newer build ready

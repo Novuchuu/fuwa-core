@@ -6,7 +6,7 @@ later.
 
 | Part | What it is |
 | --- | --- |
-| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server). Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. 19 tests. |
+| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. 21 tests. |
 | `src/native.ts` | The page's side of the native calls (notifications, data file, backups, buzz, clipboard, sync). Does nothing in a plain browser. |
 | `src/saver.svelte.ts` | Saving in batches (`save()`, `saveNow()`), to the data file in the app or localStorage in a browser. |
 | `src/merge.ts` | Three-way merge for sync: lists matched by id, fields compared one by one, newer `mod` wins a clash. |

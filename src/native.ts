@@ -241,6 +241,8 @@ export interface SyncPeer {
   best_by?: string;
   /** 'phone' or 'pc' ('' when it hasn't said). */
   kind?: string;
+  /** The device that introduced it ('' when it was paired here with a code). */
+  via?: string;
 }
 /** What a device shows while pairing: the QR code picture (SVG), the 6 digits and how long they work. */
 export interface PairOffer {
@@ -267,7 +269,8 @@ export async function syncPeers(): Promise<SyncPeer[]> {
       skew: Number.isFinite(Number(p.skew)) ? Math.trunc(Number(p.skew)) : 0,
       best_v: okVersion(p.best_v),
       best_by: String(p.best_by ?? '').slice(0, 40),
-      kind: p.kind === 'phone' || p.kind === 'pc' ? p.kind : ''
+      kind: p.kind === 'phone' || p.kind === 'pc' ? p.kind : '',
+      via: String(p.via ?? '').slice(0, 40)
     }));
   } catch {
     return [];
