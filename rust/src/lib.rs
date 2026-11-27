@@ -27,7 +27,7 @@ pub struct AppInfo {
     /// The shape of the synced data. Bump it whenever that changes: devices only sync with the same format.
     pub format: u64,
     /// The TCP port a device listens on for syncing, and the UDP port for finding paired devices.
-    /// Every app has its own pair: Focus 47321/47322, Note 47323/47324 (if set), Plan 47331/47332.
+    /// Every app has its own pair: Focus 47321/47322, Note 47331/47332, Plan 47341/47342.
     pub tcp_port: u16,
     pub discovery_port: u16,
 }
