@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- Tap and hold works on Android phones. A held finger is followed by touch events (Android's web view sends
+  `pointercancel` while the finger is still down, which used to stop the hold), the menu opens at 380 ms (just
+  before Android's own long-press), and the lift of that finger, or Android's long-press arriving a moment later,
+  no longer closes the menu straight away. Once the menu is open the finger doesn't scroll the page.
+- `justOpened()`: true for a moment after a hold menu opens. `tests/hold.test.ts`.
+
 ## 0.3.0 (27 November 2026)
 - `ui/UpdateBanner.svelte`: the small "has a newer version" card from Fuwa Focus, for every app. Shows when a
   paired device has a newer version (Update / Later), when this PC's project folder has a newer build ready
