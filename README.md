@@ -16,6 +16,10 @@ later.
 | `src/ui/Sheet.svelte` | A sheet that slides up from the bottom. |
 | `src/ui/SyncPage.svelte`, `PairAsk.svelte`, `SyncToast.svelte` | Settings → Sync, the pairing questions, and the "Synced with …" line. |
 | `src/dates.ts` | Plain local days ("2026-11-27"), clock times, weeks. |
+| `src/look/tokens.css` | The Fuwa look as CSS variables: the four built-in themes (White Bouquet, Carnation Shadow, Night Bouquet, Everscape Dusk) and the two font stacks. Taken from Fuwa Focus 0.5.0. |
+| `src/look/base.css` | Body text, headings, focus ring and reduced motion, the same in every app. |
+| `src/look/themes.ts` | Themes made from four colours (`tokens()`), readability checks, "Make it readable", dark partners, colours from a picture. |
+| `src/look/skins.ts` | The list of built-in themes (names, swatches, light or dark). |
 
 ## Using it in an app
 
@@ -26,7 +30,14 @@ The app's folder sits next to this one (`Documents\fuwa-plan` and `Documents\fuw
   for the app to build). Import as `@fuwa/core/native`, `@fuwa/core/ui/Sheet.svelte`, …
 - **Native**: `src-tauri/Cargo.toml` has `fuwa-core = { path = "../../../fuwa-core/rust" }`; the app's `lib.rs`
   keeps thin `#[tauri::command]`s that call it (see Fuwa Plan's `lib.rs` and `sync.rs`).
-- Colours come from the app's CSS variables: `--bg`, `--card`, `--ink`, `--soft`, `--rule`, `--accent-soft`, `--danger`.
+- **Look**: the app's `app.css` starts with its font imports, then `@import "@fuwa/core/look/tokens.css";` and
+  `@import "@fuwa/core/look/base.css";`, then its own layout. The fonts stay in the app (`@fontsource/shippori-mincho`
+  400/500 and `@fontsource/zen-maru-gothic` 400/500/700 in its `package.json`), because this folder has no
+  `node_modules` of its own when an app builds. Pick a theme with `data-skin` on `<html>`; a theme someone made
+  gets `data-skin="custom"` and the variables from `tokens()` set on `<html>`.
+- Core's screens use `--bg`, `--card-solid` (falling back to `--card`), `--ink`, `--soft`, `--rule`, `--rule-strong`,
+  `--accent-soft` and `--danger`. `tokens.css` and `tokens()` set all of them; `--soft` is the older name for
+  `--ink-soft` and follows it.
 
 ## Ports
 

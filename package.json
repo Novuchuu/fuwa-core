@@ -1,8 +1,8 @@
 {
   "name": "@fuwa/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Shared code for the Fuwa apps: saving, sync, tap-and-hold, sheets, dates.",
+  "description": "Shared code for the Fuwa apps: the look, saving, sync, tap-and-hold, sheets, dates.",
   "type": "module",
   "svelte": "./src/native.ts",
   "exports": {
@@ -25,6 +25,7 @@
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-haptics": "^2.4.2",
     "@tauri-apps/plugin-notification": "^2.8.1",
+    "@types/node": "^22.20.7",
     "jsdom": "^31.0.0",
     "svelte": "^5.56.3",
     "svelte-check": "^4.6.0",

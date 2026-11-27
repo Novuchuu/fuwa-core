@@ -11,7 +11,7 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": false,
     "noEmit": true,
-    "types": ["svelte"]
+    "types": ["svelte", "node"]
   },
   "include": ["src/**/*.ts", "src/**/*.svelte", "tests/**/*.ts"]
 }

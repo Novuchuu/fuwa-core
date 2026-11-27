@@ -75,9 +75,9 @@
 
 <style>
   .back { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 24px; background: rgba(59, 55, 68, 0.35); }
-  .box { width: min(340px, 100%); display: flex; flex-direction: column; gap: 10px; padding: 20px; border-radius: 22px; background: var(--card, #fbf8f4); box-shadow: 0 10px 30px rgba(59, 55, 68, 0.2); }
+  .box { width: min(340px, 100%); display: flex; flex-direction: column; gap: 10px; padding: 20px; border-radius: 22px; background: var(--card-solid, var(--card, #fbf8f4)); box-shadow: 0 10px 30px rgba(59, 55, 68, 0.2); }
   b { font-size: 18px; font-weight: 800; }
   p { margin: 0 0 4px; font-size: 14px; color: var(--soft, #6e6878); }
   .btn { height: 48px; border-radius: 14px; border: 0; background: var(--bg, #f4f0eb); color: var(--ink, #3b3744); font: inherit; font-size: 15px; font-weight: 700; cursor: pointer; }
-  .btn.dark { background: var(--ink, #3b3744); color: var(--card, #fbf8f4); }
+  .btn.dark { background: var(--ink, #3b3744); color: var(--card-solid, var(--card, #fbf8f4)); }
 </style>

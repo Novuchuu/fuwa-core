@@ -34,7 +34,7 @@
 
 <style>
   .toast { position: fixed; top: calc(10px + env(safe-area-inset-top, 0px)); left: 0; right: 0; z-index: 80; display: flex; justify-content: center; pointer-events: none; animation: drop 0.25s ease-out; }
-  button { pointer-events: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 16px; border: 0; border-radius: 16px; background: var(--ink, #3b3744); color: var(--card, #fbf8f4); font: inherit; text-align: left; box-shadow: 0 8px 24px rgba(59, 55, 68, 0.25); cursor: pointer; }
+  button { pointer-events: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 16px; border: 0; border-radius: 16px; background: var(--ink, #3b3744); color: var(--card-solid, var(--card, #fbf8f4)); font: inherit; text-align: left; box-shadow: 0 8px 24px rgba(59, 55, 68, 0.25); cursor: pointer; }
   b { font-size: 14px; }
   span { font-size: 12px; opacity: 0.85; }
   @keyframes drop { from { transform: translateY(-20px); opacity: 0; } }
