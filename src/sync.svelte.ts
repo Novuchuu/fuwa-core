@@ -26,6 +26,7 @@ import {
   pcTrayStatus,
   type SyncPeer
 } from './native';
+import { same } from './merge';
 
 export interface SyncAdapter<D> {
   /** The app's name, for messages ("Allow Fuwa Plan to install updates…"). */
@@ -140,7 +141,10 @@ export function createSync<D>(a: SyncAdapter<D>) {
       }
       const text = JSON.stringify(merged);
       await syncSend(text);
-      a.apply(merged);
+      /* Anything changed here while the other device was answering (an item ticked off a moment ago) is kept:
+         it goes on top of the result, and travels at the next sync like any other change. */
+      const now = a.synced();
+      a.apply(same(now, mine) ? merged : a.merge(mine, now, merged));
       noteCame(id, mine, merged);
       if (!(await a.saveNow())) throw new Error("Synced, but this device couldn't save. Free up some space.");
       await syncFinish(text, []);
@@ -196,6 +200,8 @@ export function createSync<D>(a: SyncAdapter<D>) {
 
   /** The device this one is answering right now ('' when none). */
   let hosting = '';
+  /** What this device sent when it was asked for its data (to spot changes made while the other device merged). */
+  let sent: D | null = null;
   /** Answer the devices that connect to this one. Returns a function that stops. */
   async function startSyncHost(): Promise<() => void> {
     if (!canSync()) return () => {};
@@ -212,13 +218,17 @@ export function createSync<D>(a: SyncAdapter<D>) {
         }
         hosting = String(p.id);
         sync.busy = hosting;
-        syncReply('begin', (await a.saveNow()) ? JSON.stringify(a.synced()) : '');
+        const ok = await a.saveNow();
+        sent = ok ? a.synced() : null;
+        syncReply('begin', ok ? JSON.stringify(sent) : '');
       }),
       onSyncEvent<{ id: string; data: string }>('merged', async (p) => {
         try {
           const before = a.synced();
           const after = a.clean(p.data);
-          a.apply(after);
+          /* Changes made here since this device sent its data are kept on top of the result. */
+          a.apply(sent && !same(before, sent) ? a.merge(sent, before, after) : after);
+          sent = null;
           noteCame(String(p.id), before, after);
           syncReply('merged', (await a.saveNow()) ? 'ok' : '');
         } catch {
