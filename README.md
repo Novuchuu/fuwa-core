@@ -42,7 +42,7 @@ The app's folder sits next to this one (`Documents\fuwa-plan` and `Documents\fuw
 
 ## Ports and ids
 
-Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa apps on one device listen on different ports. Note's dev server is http://localhost:1460 so Plan can keep http://localhost:1430. Cards has no bundle id yet, because that repository has no app. Dev and Hub do not sync. When `TAURI_DEV_HOST` is set, Note's HMR port is 1461.
+Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa apps on one device listen on different ports. Note's dev server is http://localhost:1460 so Plan can keep http://localhost:1430. Dev and Hub do not sync. When `TAURI_DEV_HOST` is set, Note's HMR port is 1461.
 
 | App | Identifier | Dev URL | Sync TCP | Discovery |
 | --- | --- | --- | --- | --- |
@@ -51,7 +51,7 @@ Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa app
 | Dev | `app.fuwadev` | http://localhost:1440 | none | none |
 | Hub | `app.fuwahub` | http://localhost:1450 | none | none |
 | Note | `app.fuwanote` | http://localhost:1460 | 47331 | 47332 |
-| Cards | none yet | http://localhost:1470 | 47325 | 47326 |
+| Cards | `app.fuwacards` | http://localhost:1470 | 47325 | 47326 |
 
 `SYNC_FORMAT` stays in that same `lib.rs`. Core does not define it. Note still has its own copy of the sync code. Pick the next free pair for a new app and add it to this table.
 
