@@ -15,7 +15,7 @@ pub mod mine;
 pub mod p2p;
 pub mod state;
 
-/// Who this app is, for syncing and file names.
+/// Who this app is, for syncing and file names. Each app sets this once from its `lib.rs`.
 #[derive(Debug, Clone)]
 pub struct AppInfo {
     /// The pairing link scheme, `<scheme>://pair?...` (`fuwaplan`).
@@ -24,11 +24,13 @@ pub struct AppInfo {
     pub slug: &'static str,
     /// The app's version, sent with every sync so each side knows who could update.
     pub version: &'static str,
-    /// The shape of the synced data. Bump it whenever that changes: devices only sync with the same format.
+    /// Synced-data shape. Bump it in the app's `lib.rs` (`SYNC_FORMAT`) when that shape changes.
+    /// Devices exchange data only when both formats are equal.
     pub format: u64,
-    /// The TCP port a device listens on for syncing, and the UDP port for finding paired devices.
-    /// Every app has its own pair: Focus 47321/47322, Plan 47323/47324, Note 47331/47332 (set in its own p2p.rs).
+    /// TCP port for sync. The UDP port is `discovery_port`.
+    /// Focus 47321/47322, Plan 47323/47324, Cards 47325/47326, Note 47331/47332.
     pub tcp_port: u16,
+    /// UDP port for finding paired devices on the local network.
     pub discovery_port: u16,
 }
 

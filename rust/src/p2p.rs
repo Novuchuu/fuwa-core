@@ -1431,6 +1431,100 @@ mod tests {
         (st, pc, pcdir, phone, phone_keys, p.id)
     }
 
+    fn other_device() {
+        let format: u64 = std::env::var("FUWA_CHILD_FORMAT").unwrap().parse().unwrap();
+        let parent_format: u64 = std::env::var("FUWA_PARENT_FORMAT").unwrap().parse().unwrap();
+        crate::configure(crate::AppInfo {
+            scheme: "fuwatest",
+            slug: "fuwa-test",
+            version: env!("CARGO_PKG_VERSION"),
+            format,
+            tcp_port: 47391,
+            discovery_port: 47392,
+        });
+        assert_eq!(crate::app().format, format, "AppInfo.format is set before sync");
+        let port: u16 = std::env::var("FUWA_CHILD_PORT").unwrap().parse().unwrap();
+        let code = std::env::var("FUWA_CHILD_CODE").unwrap();
+        let phone = tmp(&format!("fmt-child-{format}"));
+        let phone_keys = keys(&phone).unwrap();
+        let peer = pair(
+            &phone.join("sync"),
+            &phone_keys,
+            &Target { host: "127.0.0.1".into(), port, code, key: String::new(), name: String::new(), kind: String::new() },
+            "Pixel",
+        )
+        .unwrap();
+        let line = match open(&phone.join("sync"), &phone_keys, &peer.id) {
+            Ok((mut s, opened)) => {
+                assert_eq!(format, parent_format);
+                assert_eq!(opened.data, "{\"pc\":1}");
+                send_merged(&mut s, "{\"from\":\"same\"}").unwrap();
+                finish(&phone.join("sync"), &phone.join("mine"), s, "{\"from\":\"same\"}", &[]).unwrap();
+                "PAIRED\nDATA".to_string()
+            }
+            Err(e) => {
+                assert_ne!(format, parent_format);
+                let mut bits = e.split_whitespace();
+                assert_eq!(bits.next(), Some(VERSION_ERR), "{e}");
+                let _their_version = bits.next();
+                let want = parent_format.to_string();
+                assert_eq!(bits.next(), Some(want.as_str()), "{e}");
+                assert_eq!(bits.next(), Some("0"), "{e}");
+                format!("PAIRED\nNOTHING {e}")
+            }
+        };
+        std::fs::write(std::env::var("FUWA_CHILD_RESULT").unwrap(), line).unwrap();
+    }
+
+    fn run_format_child(port: u16, code: &str, format: u64) -> String {
+        let result = std::env::temp_dir().join(format!("fuwa-fmt-{format}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&result);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "p2p::tests::same_format_pairs_on_localhost_and_a_different_format_exchanges_nothing", "--quiet"])
+            .env("FUWA_CHILD_FORMAT", format.to_string())
+            .env("FUWA_CHILD_PORT", port.to_string())
+            .env("FUWA_CHILD_CODE", code)
+            .env("FUWA_CHILD_RESULT", &result)
+            .env("FUWA_PARENT_FORMAT", crate::app().format.to_string())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        let body = std::fs::read_to_string(&result).unwrap_or_default();
+        let _ = std::fs::remove_file(&result);
+        assert!(
+            out.status.success(),
+            "format {format} device failed ({})\n{}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+            body
+        );
+        body
+    }
+
+    #[test]
+    fn same_format_pairs_on_localhost_and_a_different_format_exchanges_nothing() {
+        if std::env::var_os("FUWA_CHILD_FORMAT").is_some() {
+            other_device();
+            return;
+        }
+        let (st, pc, _pcdir, port, pc_keys) = start("fmt", true);
+
+        let offer = st.offer(&pc_keys).unwrap();
+        let other = run_format_child(port, &offer.code, crate::app().format + 1);
+        assert!(other.starts_with("PAIRED\nNOTHING"), "{other}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(pc.applied.lock().unwrap().is_none(), "different format exchanges nothing");
+        assert!(peers(&st.dir).iter().any(|p| p.host == "127.0.0.1"), "paired on localhost");
+
+        let offer = st.offer(&pc_keys).unwrap();
+        let same = run_format_child(port, &offer.code, crate::app().format);
+        assert!(same.starts_with("PAIRED\nDATA"), "{same}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(pc.applied.lock().unwrap().as_deref(), Some("{\"from\":\"same\"}"));
+        st.stop.store(true, Ordering::Relaxed);
+    }
+
     #[test]
     fn versions_are_noted_and_a_different_format_is_refused() {
         let (st, pc, _pcdir, phone, phone_keys, id) = paired("ver");

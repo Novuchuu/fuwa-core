@@ -6,7 +6,7 @@ later.
 
 | Part | What it is |
 | --- | --- |
-| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. 21 tests. |
+| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. 22 tests. |
 | `src/native.ts` | The page's side of the native calls (notifications, data file, backups, buzz, clipboard, sync). Does nothing in a plain browser. |
 | `src/saver.svelte.ts` | Saving in batches (`save()`, `saveNow()`), to the data file in the app or localStorage in a browser. |
 | `src/merge.ts` | Three-way merge for sync: lists matched by id, fields compared one by one, newer `mod` wins a clash. |
@@ -42,9 +42,16 @@ The app's folder sits next to this one (`Documents\fuwa-plan` and `Documents\fuw
 
 ## Ports
 
-Every app has its own pair, so two Fuwa apps on one device never fight over a port: Focus 47321/47322, Plan
-47323/47324, Note 47331/47332 (Note still has its own copy of the sync code). Pick the next free pair for a new app
-and add it here.
+Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa apps on one device listen on different ports.
+
+| App | TCP | Discovery (UDP) |
+| --- | --- | --- |
+| Focus | 47321 | 47322 |
+| Plan | 47323 | 47324 |
+| Cards | 47325 | 47326 |
+| Note | 47331 | 47332 |
+
+`SYNC_FORMAT` stays in that same `lib.rs`. Core does not define it. Note still has its own copy of the sync code. Pick the next free pair for a new app and add it to this table.
 
 ## Checks
 
