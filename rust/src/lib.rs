@@ -14,6 +14,7 @@ pub mod backup;
 pub mod mine;
 pub mod p2p;
 pub mod state;
+pub mod update;
 
 /// Who this app is, for syncing and file names. Each app sets this once from its `lib.rs`.
 #[derive(Debug, Clone)]
