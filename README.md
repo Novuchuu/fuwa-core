@@ -40,16 +40,18 @@ The app's folder sits next to this one (`Documents\fuwa-plan` and `Documents\fuw
   `--accent-soft` and `--danger`. `tokens.css` and `tokens()` set all of them; `--soft` is the older name for
   `--ink-soft` and follows it.
 
-## Ports
+## Ports and ids
 
-Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa apps on one device listen on different ports.
+Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa apps on one device listen on different ports. Note's dev server is http://localhost:1460 so Plan can keep http://localhost:1430. Cards has no bundle id yet, because that repository has no app. Dev and Hub do not sync. When `TAURI_DEV_HOST` is set, Note's HMR port is 1461.
 
-| App | TCP | Discovery (UDP) |
-| --- | --- | --- |
-| Focus | 47321 | 47322 |
-| Plan | 47323 | 47324 |
-| Cards | 47325 | 47326 |
-| Note | 47331 | 47332 |
+| App | Identifier | Dev URL | Sync TCP | Discovery |
+| --- | --- | --- | --- | --- |
+| Focus | `app.fuwafocus` | http://localhost:1420 | 47321 | 47322 |
+| Plan | `com.novuchuu.fuwaplan` | http://localhost:1430 | 47323 | 47324 |
+| Dev | `app.fuwadev` | http://localhost:1440 | none | none |
+| Hub | `app.fuwahub` | http://localhost:1450 | none | none |
+| Note | `app.fuwanote` | http://localhost:1460 | 47331 | 47332 |
+| Cards | none yet | http://localhost:1470 | 47325 | 47326 |
 
 `SYNC_FORMAT` stays in that same `lib.rs`. Core does not define it. Note still has its own copy of the sync code. Pick the next free pair for a new app and add it to this table.
 
