@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- Sync keeps a change made while a sync is under way. Before, an edit made in the second or so between sending
+  this device's data and putting the combined result in place was overwritten by that result (on both the device
+  that starts a sync and the one that answers). Now it is merged on top and goes over at the next sync.
+
 ## 0.4.0 (27 November 2026)
 - Pairing through a device you already trust: at pairing and at every sync, paired devices tell each other which
   other devices they're paired with (id, name and public key). A device they don't know yet is added with no code,
