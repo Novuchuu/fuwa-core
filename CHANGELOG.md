@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Opening the Android app no longer aborts when the project path baked in at build time is a Windows path.
+  `set_root_from_manifest` reports that updating from source is off, instead of panicking.
 - Sync keeps a change made while a sync is under way. Before, an edit made in the second or so between sending
   this device's data and putting the combined result in place was overwritten by that result (on both the device
   that starts a sync and the one that answers). Now it is merged on top and goes over at the next sync.
