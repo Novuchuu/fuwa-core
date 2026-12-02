@@ -1,0 +1,3 @@
+{
+  "install": "npm ci && rustup toolchain install stable --profile minimal"
+}
