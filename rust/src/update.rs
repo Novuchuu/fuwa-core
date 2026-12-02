@@ -1,8 +1,9 @@
 //! "Update from source", for the copy installed on the PC where the project folder lives.
 //!
-//! The app calls [`set_root`] once with its project folder (the `CARGO_MANIFEST_DIR` of `app/src-tauri`,
-//! two parents up). If that folder still has `tools/updater.ps1`, Settings can rebuild and reinstall from it.
-//! On any other PC the folder does not exist, so the option never appears. Nothing here touches the network.
+//! The app calls [`set_root_from_manifest`] once with `CARGO_MANIFEST_DIR` of `app/src-tauri`
+//! (the project folder is two parents up). If that folder still has `tools/updater.ps1`, Settings can rebuild
+//! and reinstall from it. On any other PC the folder does not exist, so the option never appears.
+//! Nothing here touches the network.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,6 +14,36 @@ static ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// The app's project folder, the one that holds `app` and `tools`. Call once from the app, next to `configure`.
 pub fn set_root(root: impl Into<PathBuf>) {
     *ROOT.lock().expect("update root") = Some(root.into());
+}
+
+/// The project folder two levels above `manifest_dir` (`app/src-tauri`'s `CARGO_MANIFEST_DIR`).
+///
+/// `\` is turned into `/` first. An Android build made on Windows bakes in a `C:\...` path, and on the
+/// phone `\` is not a separator, so `Path::parent` is empty. Calling `.expect` on that used to abort the
+/// process before the window opened.
+pub fn manifest_project_root(manifest_dir: &str) -> Result<PathBuf, String> {
+    let normalized = manifest_dir.replace('\\', "/");
+    Path::new(&normalized)
+        .parent()
+        .and_then(|p| p.parent())
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| format!("the project folder is not two levels above the build path {manifest_dir}"))
+}
+
+/// Remember the project folder when it still has `tools/updater.ps1`. Otherwise return the reason and
+/// leave updating from source off. This does not panic: a phone has no project folder.
+pub fn set_root_from_manifest(manifest_dir: &str) -> Result<(), String> {
+    let root = manifest_project_root(manifest_dir)?;
+    let updater = root.join("tools").join("updater.ps1");
+    if !updater.is_file() {
+        return Err(format!(
+            "no project updater at {}; updating from source stays off",
+            root.display()
+        ));
+    }
+    set_root(root);
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -98,6 +129,29 @@ pub fn phone_app() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_build_path_has_a_project_folder_on_unix_too() {
+        let manifest = r"C:\Users\Owner\Documents\fuwa-focus\app\src-tauri";
+        // On a phone this is one path component, and `.parent().and_then(parent).expect(...)` aborts.
+        let naive = Path::new(manifest).parent().and_then(|p| p.parent());
+        if cfg!(unix) {
+            assert!(naive.is_none());
+        }
+        let root = manifest_project_root(manifest).unwrap();
+        assert_eq!(root, Path::new("C:/Users/Owner/Documents/fuwa-focus"));
+        let err = set_root_from_manifest(manifest).unwrap_err();
+        assert!(err.contains("updating from source stays off"), "{err}");
+    }
+
+    #[test]
+    fn manifest_root_is_two_levels_up() {
+        assert_eq!(
+            manifest_project_root("/work/fuwa-focus/app/src-tauri").unwrap(),
+            Path::new("/work/fuwa-focus")
+        );
+        assert!(manifest_project_root("src-tauri").is_err());
+    }
 
     #[test]
     fn phone_app_follows_the_slug_and_version() {
