@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Android: `padForSystemBars()` pads the page by the status bar, the display cutout, the gesture bar and the keyboard.
+  targetSdk 37 cannot leave edge-to-edge, and `env(safe-area-inset-*)` is 0 on WebView before 144. Each app calls it
+  from `MainActivity`. The bars keep that app's own page colour.
 - Opening the Android app no longer aborts when the project path baked in at build time is a Windows path.
   `set_root_from_manifest` reports that updating from source is off, instead of panicking.
 - Sync keeps a change made while a sync is under way. Before, an edit made in the second or so between sending

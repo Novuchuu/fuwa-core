@@ -21,6 +21,7 @@ later.
 | `src/look/base.css` | Body text, headings, focus ring and reduced motion, the same in every app. |
 | `src/look/themes.ts` | Themes made from four colours (`tokens()`), readability checks, "Make it readable", dark partners, colours from a picture. |
 | `src/look/skins.ts` | The list of built-in themes (names, swatches, light or dark). |
+| `android/` | `padForSystemBars()`: pads the Android page by the status bar, the display cutout, the gesture bar and the keyboard. The bars show that app's own page colour. |
 
 ## Using it in an app
 
@@ -31,6 +32,10 @@ The app's folder sits next to this one (`Documents\fuwa-plan` and `Documents\fuw
   for the app to build). Import as `@fuwa/core/native`, `@fuwa/core/ui/Sheet.svelte`, …
 - **Native**: `src-tauri/Cargo.toml` has `fuwa-core = { path = "../../../fuwa-core/rust" }`; the app's `lib.rs`
   keeps thin `#[tauri::command]`s that call it (see Fuwa Plan's `lib.rs` and `sync.rs`).
+- **Android**: `gen/android/app/build.gradle.kts` adds
+  `java.srcDir(file("../../../../../../fuwa-core/android/src/main/java"))` (the sibling folder, same place as the crate).
+  `MainActivity` keeps `enableEdgeToEdge()`, then calls `padForSystemBars()` after `super.onCreate`. Leave the window
+  background as that app's page colour.
 - **Look**: the app's `app.css` starts with its font imports, then `@import "@fuwa/core/look/tokens.css";` and
   `@import "@fuwa/core/look/base.css";`, then its own layout. The fonts stay in the app (`@fontsource/shippori-mincho`
   400/500 and `@fontsource/zen-maru-gothic` 400/500/700 in its `package.json`), because this folder has no
