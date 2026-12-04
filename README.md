@@ -1,8 +1,7 @@
 # fuwa-core
 
 Shared code for the Fuwa apps (Fuwa Focus, Fuwa Note, Fuwa Plan, and the next ones), so a fix lands in every
-app at once. Fuwa Plan is the first app built on it; Focus and Note still carry their own copies and move over
-later.
+app at once. Fuwa Plan, Fuwa Focus and Fuwa Note are built on it.
 
 | Part | What it is |
 | --- | --- |
@@ -58,7 +57,7 @@ Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa app
 | Note | `app.fuwanote` | http://localhost:1460 | 47331 | 47332 |
 | Cards | `app.fuwacards` | http://localhost:1470 | 47325 | 47326 |
 
-`SYNC_FORMAT` stays in that same `lib.rs`. Core does not define it. Note still has its own copy of the sync code. Pick the next free pair for a new app and add it to this table.
+`SYNC_FORMAT` stays in that same `lib.rs`. Core does not define it. Pick the next free pair for a new app and add it to this table.
 
 ## Checks
 
