@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.6.0 (6 December 2026)
+- Many-device merge. Rows that only have `mod` still merge as in 0.5.0, so data saved by the current apps, and a
+  device that has not been updated, keep syncing. `touch` stamps the fields an edit really changed with a version
+  vector per device, and `bury` leaves a tombstone in the list. A later edit wins because it happened after, not
+  because the clock showed a bigger number. A tombstone beats the version it deleted, so the row cannot come back
+  when an older copy syncs. `migrateMod` turns a saved `mod` into a version a later edit can be ordered after.
+  `alive` hides tombstones. Convergence tests cover 3 to 6 devices.
+- An app should keep `_fuwa` on its rows (its `clean` currently drops unknown fields) and bump `SYNC_FORMAT` when
+  it starts writing those stamps, so a paired device on the older app waits until it is updated. Until that bump,
+  a mixed pair still syncs: the older app drops `_fuwa` and the list merges the old way.
+
 ## 0.5.0 (6 December 2026)
 - Experimental local MCP server, off unless turned on in settings. It listens on 127.0.0.1 only (never
   `0.0.0.0`), asks for a random per-install token, and has read-only tools for Plan, Cards, Focus and Note.

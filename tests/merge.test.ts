@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { merge3, same } from '../src/merge';
+import { alive, bury, emptyClock, merge3, migrateMod, same, touch } from '../src/merge';
 
 const spec = { lists: ['items'] };
 type D = { items: { id: string; mod?: number; title?: string; color?: string; done?: number }[]; settings?: Record<string, unknown> };
@@ -61,5 +61,41 @@ describe('merge3', () => {
     const two = merge3(base, t, m, spec);
     expect(same(new Set(one.items.map((x) => JSON.stringify(x))), new Set(two.items.map((x) => JSON.stringify(x))))).toBe(true);
     expect(one.items.find((x) => x.id === 'a')).toEqual(two.items.find((x) => x.id === 'a'));
+  });
+});
+
+describe('version vectors', () => {
+  const spec = { lists: ['items'] };
+  const row = { id: 'a', title: 'A', color: 'red', mod: 1 };
+
+  it('keeps a title and a colour edited on different devices', () => {
+    const left = touch({ ...row }, { title: 'B' }, emptyClock(), 'phone', 10);
+    const right = touch({ ...row }, { color: 'blue' }, emptyClock(), 'pc', 3_000_000_000_000);
+    const out = merge3({ items: [row] }, { items: [left.record] }, { items: [right.record] }, spec);
+    expect(alive(out.items).map(({ id, title, color }) => ({ id, title, color }))).toEqual([{ id: 'a', title: 'B', color: 'blue' }]);
+  });
+
+  it('does not let a future clock beat an edit that happened after the sync', () => {
+    const jumped = touch({ ...row }, { title: 'future' }, emptyClock(), 'fast', Date.UTC(2099, 0, 1));
+    const seen = merge3(null, { items: [{ ...row }] }, { items: [jumped.record] }, spec);
+    const after = touch(seen.items[0], { title: 'later' }, emptyClock(), 'slow', 1_000);
+    const out = merge3(null, { items: [after.record] }, { items: [jumped.record] }, spec);
+    expect(alive(out.items)[0].title).toBe('later');
+  });
+
+  it('keeps a delete when an older copy syncs with no shared base', () => {
+    const gone = bury({ ...row }, emptyClock(), 'phone', 50);
+    const out = merge3(null, { items: [gone.record] }, { items: [{ ...row }] }, spec);
+    expect(alive(out.items)).toEqual([]);
+    expect(out.items.map((x) => x.id)).toEqual(['a']);
+  });
+
+  it('migrateMod can run twice and still accepts a later edit', () => {
+    const once = migrateMod(d([row]), spec);
+    const twice = migrateMod(once, spec);
+    expect(same(once, twice)).toBe(true);
+    const edited = touch(twice.items[0], { title: 'B' }, emptyClock(), 'phone', 10);
+    const out = merge3(twice, { items: [edited.record] }, twice, spec);
+    expect(alive(out.items)[0].title).toBe('B');
   });
 });
