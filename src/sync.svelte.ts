@@ -30,7 +30,18 @@ import {
   pcTrayStatus,
   type SyncPeer
 } from './native';
-import { same } from './merge';
+import { emptyClock, same, type Clock } from './merge';
+import {
+  claimedFingerprint,
+  fingerprint,
+  isLargeChange,
+  readNotes,
+  rememberSync,
+  undoDocument,
+  withFingerprint,
+  withoutFingerprint,
+  type SyncNote
+} from './syncCheck';
 
 export interface SyncAdapter<D> {
   /** The app's name, for messages ("Allow Fuwa Plan to install updates…"). */
@@ -65,6 +76,10 @@ export interface SyncState {
   update: { id: string; got: number; total: number; step: 'copying' | 'allow' | 'error'; msg: string } | null;
   /** "Sync on this Wi-Fi": per device, on unless turned off. */
   auto: boolean;
+  /** A large incoming sync can be undone for a few minutes. The snapshot stays on this device. */
+  undo: { from: string; text: string; at: number } | null;
+  /** The last time this device and a paired one did not end on the same data. */
+  check: { from: string; at: number } | null;
 }
 
 /* Version checks live in versions.ts (plain functions, easy to test); sync code and screens import them from here too. */
@@ -80,7 +95,54 @@ export function createSync<D>(a: SyncAdapter<D>) {
       return true;
     }
   };
-  const sync: SyncState = $state({ peers: [], busy: '', msg: '', ask: null, me: { version: '', format: 1 }, came: null, update: null, auto: readAuto() });
+  const UNDO_MS = 10 * 60 * 1000;
+  const undoKey = `fuwa-sync-undo:${a.appName}`;
+  const clockKey = `fuwa-sync-clock:${a.appName}`;
+  function loadClock(): Clock {
+    try {
+      const raw = localStorage.getItem(clockKey);
+      const v = raw ? (JSON.parse(raw) as Clock).v : null;
+      if (v && typeof v === 'object') return { v };
+    } catch {
+      /* a fresh clock; the next edit is still ordered after what this device stamps */
+    }
+    return emptyClock();
+  }
+  function saveClock(c: Clock): void {
+    try {
+      localStorage.setItem(clockKey, JSON.stringify(c));
+    } catch {
+      /* kept for this run */
+    }
+  }
+  let clock = loadClock();
+  function deviceId(): string {
+    const key = `fuwa-sync-device:${a.appName}`;
+    try {
+      const had = localStorage.getItem(key);
+      if (had) return had;
+      const id = crypto.randomUUID?.().slice(0, 8) || Math.random().toString(36).slice(2, 10);
+      localStorage.setItem(key, id);
+      return id;
+    } catch {
+      return 'device';
+    }
+  }
+  function readUndo(): SyncState['undo'] {
+    try {
+      const raw = localStorage.getItem(undoKey);
+      if (!raw) return null;
+      const saved = JSON.parse(raw) as { from: string; text: string; at: number; until: number; data: unknown };
+      if (!saved.until || saved.until < Date.now()) {
+        localStorage.removeItem(undoKey);
+        return null;
+      }
+      return { from: saved.from, text: saved.text, at: saved.at };
+    } catch {
+      return null;
+    }
+  }
+  const sync: SyncState = $state({ peers: [], busy: '', msg: '', ask: null, me: { version: '', format: 1 }, came: null, update: null, auto: readAuto(), undo: readUndo(), check: null });
 
   function setAuto(on: boolean): void {
     sync.auto = on;
@@ -105,11 +167,49 @@ export function createSync<D>(a: SyncAdapter<D>) {
     }
   }
 
+  function peerName(id: string): string {
+    return sync.peers.find((p) => p.id === id)?.name || 'your other device';
+  }
+
+  /** Keep the pre-sync document on this device when the incoming change is large. Not synced. */
+  function maybeSnapshot(id: string, before: D, after: D): void {
+    if (same(before, after) || !isLargeChange(before, after)) return;
+    const from = peerName(id);
+    const text = a.describe?.(before, after) || 'A large update';
+    const at = Date.now();
+    try {
+      localStorage.setItem(undoKey, JSON.stringify({ from, text, at, until: at + UNDO_MS, data: before }));
+    } catch {
+      /* undo lasts for this run only */
+    }
+    sync.undo = { from, text, at };
+  }
+
   function noteCame(id: string, before: D, after: D): void {
     const text = a.describe?.(before, after) ?? '';
-    if (!text) return;
-    const from = sync.peers.find((p) => p.id === id)?.name || 'your other device';
-    sync.came = { from, text, at: Date.now() };
+    const line = text || (sync.undo?.at && Date.now() - sync.undo.at < 2000 ? sync.undo.text : '');
+    if (!line) return;
+    sync.came = { from: peerName(id), text: line, at: Date.now() };
+  }
+
+  /** Peers we already re-synced once after a mismatch. A second miss is recorded and left. */
+  const retried = new Set<string>();
+  function noteMismatch(id: string): boolean {
+    const from = peerName(id);
+    const again = !retried.has(id);
+    retried.add(id);
+    rememberSync(a.appName, {
+      at: Date.now(),
+      peer: from,
+      kind: again ? 'repair' : 'mismatch',
+      detail: again ? `Data from ${from} did not match. Syncing again.` : `Data from ${from} still did not match after a second sync.`
+    });
+    sync.check = { from, at: Date.now() };
+    return again;
+  }
+  function noteMatch(id: string): void {
+    retried.delete(id);
+    if (sync.check && sync.check.from === peerName(id)) sync.check = null;
   }
 
   /** Sync with one paired device. Throws a message fit to show. */
@@ -129,29 +229,33 @@ export function createSync<D>(a: SyncAdapter<D>) {
         }
         throw e;
       }
-      const mine = a.synced();
+      const mine = withoutFingerprint(a.synced());
       let merged: D;
       try {
         let base: D | null = null;
         try {
-          base = got.base ? a.clean(got.base) : null;
+          base = got.base ? withoutFingerprint(a.clean(got.base)) : null;
         } catch {
           base = null;
         }
-        merged = a.merge(base, mine, a.clean(got.data));
+        merged = a.merge(base, mine, withoutFingerprint(a.clean(got.data)));
       } catch {
         syncCancel();
         throw new Error("The other device's data couldn't be read.");
       }
-      const text = JSON.stringify(merged);
-      await syncSend(text);
+      const wire = await withFingerprint(merged);
+      await syncSend(wire.text);
       /* Anything changed here while the other device was answering (an item ticked off a moment ago) is kept:
          it goes on top of the result, and travels at the next sync like any other change. */
-      const now = a.synced();
-      a.apply(same(now, mine) ? merged : a.merge(mine, now, merged));
-      noteCame(id, mine, merged);
+      const now = withoutFingerprint(a.synced());
+      const applied = same(now, mine) ? merged : a.merge(mine, now, merged);
+      maybeSnapshot(id, mine, applied);
+      a.apply(applied);
+      if (same(now, mine) && (await fingerprint(applied)) !== wire.fp) noteMismatch(id);
+      else noteMatch(id);
+      noteCame(id, mine, applied);
       if (!(await a.saveNow())) throw new Error("Synced, but this device couldn't save. Free up some space.");
-      await syncFinish(text, []);
+      await syncFinish(wire.text, []);
       sync.msg = '';
       return 'done';
     } finally {
@@ -204,6 +308,8 @@ export function createSync<D>(a: SyncAdapter<D>) {
 
   /** The device this one is answering right now ('' when none). */
   let hosting = '';
+  /** A peer to sync with again once this answer finishes, after a fingerprint mismatch. */
+  let pendingRepair = '';
   /** What this device sent when it was asked for its data (to spot changes made while the other device merged). */
   let sent: D | null = null;
   /** Answer the devices that connect to this one. Returns a function that stops. */
@@ -228,23 +334,33 @@ export function createSync<D>(a: SyncAdapter<D>) {
       }),
       onSyncEvent<{ id: string; data: string }>('merged', async (p) => {
         try {
-          const before = a.synced();
-          const after = a.clean(p.data);
+          const raw = JSON.parse(p.data) as unknown;
+          const claimed = claimedFingerprint(raw);
+          const before = withoutFingerprint(a.synced());
+          const after = withoutFingerprint(a.clean(JSON.stringify(withoutFingerprint(raw))));
+          const retry = !!claimed && (await fingerprint(after)) !== claimed;
           /* Changes made here since this device sent its data are kept on top of the result. */
-          a.apply(sent && !same(before, sent) ? a.merge(sent, before, after) : after);
+          const applied = sent && !same(before, sent) ? a.merge(sent, before, after) : after;
+          maybeSnapshot(String(p.id), before, applied);
+          a.apply(applied);
           sent = null;
-          noteCame(String(p.id), before, after);
+          if (retry && noteMismatch(String(p.id))) pendingRepair = String(p.id);
+          else if (!retry) noteMatch(String(p.id));
+          noteCame(String(p.id), before, applied);
           syncReply('merged', (await a.saveNow()) ? 'ok' : '');
         } catch {
           syncReply('merged', '');
         }
       }),
       onSyncEvent<{ id: string }>('done', async (p) => {
+        const again = pendingRepair === String(p.id) ? pendingRepair : '';
+        pendingRepair = '';
         if (hosting === String(p.id)) {
           hosting = '';
           sync.busy = '';
         }
         await refreshPeers();
+        if (again) void syncWith(again);
       })
     ]);
     return () => stops.forEach((f) => f());
@@ -318,12 +434,47 @@ export function createSync<D>(a: SyncAdapter<D>) {
     }
   }
 
+  /** Put back the document from before the last large sync. The snapshot never leaves this device. */
+  async function undoSync(): Promise<void> {
+    let saved: { data: D; until: number } | null = null;
+    try {
+      const raw = localStorage.getItem(undoKey);
+      saved = raw ? (JSON.parse(raw) as { data: D; until: number }) : null;
+    } catch {
+      saved = null;
+    }
+    if (!saved || saved.until < Date.now()) {
+      sync.undo = null;
+      try {
+        localStorage.removeItem(undoKey);
+      } catch {
+        /* already gone */
+      }
+      return;
+    }
+    const restored = undoDocument(a.synced(), saved.data, clock, deviceId());
+    clock = restored.clock;
+    saveClock(clock);
+    a.apply(restored.doc);
+    const from = sync.undo?.from || 'that device';
+    sync.undo = null;
+    try {
+      localStorage.removeItem(undoKey);
+    } catch {
+      /* the document is already back */
+    }
+    sync.came = { from, text: 'Undone', at: Date.now() };
+    await a.saveNow();
+  }
+
   return {
     appName: a.appName,
     sync,
     setAuto,
     refreshPeers,
     syncWith,
+    undoSync,
+    notes: (): SyncNote[] => readNotes(a.appName),
     autoSyncNow,
     startAutoSync,
     startSyncHost,
