@@ -51,6 +51,7 @@ describe('a change made while a sync is under way', () => {
     wire.during = () => x.set({ items: [...x.get().items, { id: 'c', title: 'Typed meanwhile', mod: 9 }] });
     await x.s.syncWith('pc1');
     expect(x.get().items.map((i) => i.id).sort()).toEqual(['a', 'b', 'c']);
+    expect(x.s.notes().some((n) => n.kind === 'ok' && n.detail.startsWith('Synced with'))).toBe(true);
     /* The other device got the result without it; it goes over at the next sync. */
     expect(JSON.parse(wire.sent).items.map((i: { id: string }) => i.id).sort()).toEqual(['a', 'b']);
   });
@@ -89,7 +90,7 @@ describe('a change made while a sync is under way', () => {
     await wire.handlers.begin({ id: 'ph1' });
     await wire.handlers.merged({ id: 'ph1', data: JSON.stringify({ items: [{ id: 'a', title: 'Lab 4', mod: 1 }], _fp: 'not-the-hash' }) });
     expect(x.s.sync.check?.from).toBe('your other device');
-    expect(x.s.notes()[0].kind).toBe('repair');
+    expect(x.s.notes().some((n) => n.kind === 'repair')).toBe(true);
     await wire.handlers.done({ id: 'ph1' });
     await vi.waitFor(() => expect(wire.sent).not.toBe(''));
     expect(JSON.parse(wire.sent)._fp).toEqual(expect.any(String));

@@ -1,6 +1,6 @@
 [package]
 name = "fuwa-core"
-version = "0.8.0"
+version = "0.9.0"
 description = "Shared native code for the Fuwa apps: saving, backups, files, and Wi-Fi sync"
 edition = "2024"
 publish = false

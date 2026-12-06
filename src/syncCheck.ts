@@ -152,9 +152,21 @@ export function undoDocument<T>(current: T, snapshot: T, clock: Clock = emptyClo
 export interface SyncNote {
   at: number;
   peer: string;
-  kind: 'mismatch' | 'repair';
+  kind: 'mismatch' | 'repair' | 'ok' | 'fail';
   /** A short line for the sync page. No document contents. */
   detail: string;
+}
+
+/** A sentence for the sync history. It names the outcome, never the document. */
+export function explainFailure(message: string): string {
+  const m = message.toLowerCase();
+  if (m.startsWith('version') || m.includes('needs an update') || m.includes('update')) return 'This device needs an update before it can sync.';
+  if (m.includes('pair') || m.includes("doesn't know") || m.includes('does not know')) return 'Pair again. This device is no longer trusted.';
+  if (m.includes('wi-fi') || m.includes('wifi') || m.includes('reach') || m.includes('network') || m.includes('connect') || m.includes('timed out')) {
+    return 'Different Wi-Fi, or the other app is closed.';
+  }
+  const line = message.replace(/\s+/g, ' ').trim();
+  return line.slice(0, 160) || "The sync didn't finish.";
 }
 
 const notesKey = (app: string) => `fuwa-sync-log:${app}`;

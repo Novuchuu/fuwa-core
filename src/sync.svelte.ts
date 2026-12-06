@@ -23,6 +23,8 @@ import {
   syncMe,
   syncGetUpdate,
   syncGetPcUpdate,
+  syncBackground,
+  syncSetBackground,
   fetchOfficialRelease,
   cacheOfficialRelease,
   launchInstaller,
@@ -33,6 +35,7 @@ import {
 import { emptyClock, same, type Clock } from './merge';
 import {
   claimedFingerprint,
+  explainFailure,
   fingerprint,
   isLargeChange,
   readNotes,
@@ -81,6 +84,12 @@ export interface SyncState {
   undo: { from: string; text: string; at: number } | null;
   /** The last time this device and a paired one did not end on the same data. */
   check: { from: string; at: number } | null;
+  /** Recent syncs, kept on this device. Not part of the synced document. */
+  history: SyncNote[];
+  /** Background sync. Off until this device turns it on. */
+  background: boolean;
+  /** Why the background switch could not change, or a short reminder. */
+  backgroundNote: string;
 }
 
 /* Version checks live in versions.ts (plain functions, easy to test); sync code and screens import them from here too. */
@@ -143,7 +152,22 @@ export function createSync<D>(a: SyncAdapter<D>) {
       return null;
     }
   }
-  const sync: SyncState = $state({ peers: [], busy: '', msg: '', ask: null, me: { version: '', format: 1 }, came: null, update: null, auto: readAuto(), undo: readUndo(), check: null });
+  const sync: SyncState = $state({ peers: [], busy: '', msg: '', ask: null, me: { version: '', format: 1 }, came: null, update: null, auto: readAuto(), undo: readUndo(), check: null, history: readNotes(a.appName), background: false, backgroundNote: '' });
+
+  async function loadBackground(): Promise<void> {
+    sync.background = await syncBackground();
+  }
+
+  async function setBackground(on: boolean): Promise<void> {
+    const result = await syncSetBackground(on);
+    if (result === 'missing') {
+      sync.background = false;
+      sync.backgroundNote = 'This app has not added background sync yet.';
+      return;
+    }
+    sync.background = on;
+    sync.backgroundNote = on ? 'Only devices you already paired, and only while this one can reach them. No notification.' : '';
+  }
 
   function setAuto(on: boolean): void {
     sync.auto = on;
@@ -195,16 +219,15 @@ export function createSync<D>(a: SyncAdapter<D>) {
 
   /** Peers we already re-synced once after a mismatch. A second miss is recorded and left. */
   const retried = new Set<string>();
+  function logNote(id: string, kind: SyncNote['kind'], detail: string): void {
+    rememberSync(a.appName, { at: Date.now(), peer: peerName(id), kind, detail });
+    sync.history = readNotes(a.appName);
+  }
   function noteMismatch(id: string): boolean {
     const from = peerName(id);
     const again = !retried.has(id);
     retried.add(id);
-    rememberSync(a.appName, {
-      at: Date.now(),
-      peer: from,
-      kind: again ? 'repair' : 'mismatch',
-      detail: again ? `Data from ${from} did not match. Syncing again.` : `Data from ${from} still did not match after a second sync.`
-    });
+    logNote(id, again ? 'repair' : 'mismatch', again ? `Data from ${from} did not match. Syncing again.` : `Data from ${from} still did not match after a second sync.`);
     sync.check = { from, at: Date.now() };
     return again;
   }
@@ -218,6 +241,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
     if (sync.busy) return 'skip';
     sync.busy = id;
     try {
+      try {
       if (!(await a.saveNow())) throw new Error("This device couldn't save, so it didn't sync.");
       let got: { data: string; base: string | null; delta?: boolean; compat?: boolean };
       try {
@@ -225,6 +249,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
       } catch (e) {
         /* Different data formats: nothing was exchanged. The Sync page shows who should update. */
         if ((e as Error).message.startsWith('VERSION ')) {
+          logNote(id, 'fail', explainFailure((e as Error).message));
           sync.msg = '';
           return 'skip';
         }
@@ -268,7 +293,13 @@ export function createSync<D>(a: SyncAdapter<D>) {
       if (!(await a.saveNow())) throw new Error("Synced, but this device couldn't save. Free up some space.");
       await syncFinish(finishText, []);
       sync.msg = '';
+      logNote(id, 'ok', `Synced with ${peerName(id)}.`);
       return 'done';
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "The sync didn't finish.";
+        logNote(id, 'fail', explainFailure(message));
+        throw e instanceof Error ? e : new Error(message);
+      }
     } finally {
       sync.busy = '';
       await refreshPeers();
@@ -359,8 +390,11 @@ export function createSync<D>(a: SyncAdapter<D>) {
           if (retry && noteMismatch(String(p.id))) pendingRepair = String(p.id);
           else if (!retry) noteMatch(String(p.id));
           noteCame(String(p.id), before, applied);
-          syncReply('merged', (await a.saveNow()) ? 'ok' : '');
+          const saved = await a.saveNow();
+          if (saved && !retry) logNote(String(p.id), 'ok', `Synced with ${peerName(String(p.id))}.`);
+          syncReply('merged', saved ? 'ok' : '');
         } catch {
+          logNote(String(p.id), 'fail', "The sync didn't finish.");
           syncReply('merged', '');
         }
       }),
@@ -483,6 +517,8 @@ export function createSync<D>(a: SyncAdapter<D>) {
     appName: a.appName,
     sync,
     setAuto,
+    loadBackground,
+    setBackground,
     refreshPeers,
     syncWith,
     undoSync,
