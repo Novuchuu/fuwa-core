@@ -296,6 +296,38 @@ export async function syncForget(id: string): Promise<void> {
   await invoke('sync_forget', { id });
 }
 
+/** Drop a lost device so introductions cannot bring it back. `missing` when this app has no command for it yet. */
+export async function syncRevoke(id: string): Promise<'ok' | 'missing'> {
+  if (!canSync()) return 'missing';
+  try {
+    await invoke('sync_revoke', { id });
+    return 'ok';
+  } catch {
+    return 'missing';
+  }
+}
+
+/** Whether background sync is on. Off when the app has not added the command. */
+export async function syncBackground(): Promise<boolean> {
+  if (!canSync()) return false;
+  try {
+    return (await invoke<boolean>('sync_background')) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Turn background sync on or off. It stays off when the app has not added the command. */
+export async function syncSetBackground(on: boolean): Promise<'ok' | 'missing'> {
+  if (!canSync()) return 'missing';
+  try {
+    await invoke('sync_set_background', { on });
+    return 'ok';
+  } catch {
+    return 'missing';
+  }
+}
+
 /** Start pairing (show a code). Throws a message fit to show. */
 export async function syncOffer(): Promise<PairOffer> {
   try {

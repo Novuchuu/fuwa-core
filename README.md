@@ -5,11 +5,11 @@ app at once. Fuwa Plan, Fuwa Focus and Fuwa Note are built on it.
 
 | Part | What it is |
 | --- | --- |
-| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). A remembered address is tried first. Pictures and sounds are content-addressed and can resume. Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. |
+| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). `share` keeps one pairing for every app on this computer, a lost-device revoke, and an opt-in background-sync switch. A remembered address is tried first. Pictures and sounds are content-addressed and can resume. Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. |
 | `src/native.ts` | The page's side of the native calls (notifications, data file, backups, buzz, clipboard, sync). Does nothing in a plain browser. |
 | `src/saver.svelte.ts` | Saving in batches (`save()`, `saveNow()`), to the data file in the app or localStorage in a browser. |
 | `src/merge.ts` | Three-way merge for sync: lists matched by id, fields compared one by one. A row that only has `mod` still lets the newer time win, so saved data stays as it is. A row stamped with `touch` uses a per-device version, so a wrong clock cannot pick the winner, and `bury` leaves a tombstone so a delete does not come back. |
-| `src/sync.svelte.ts` | Running syncs: auto sync on phones, answering other devices, pairing questions, versions, "Update from the PC". After a sync both sides compare a fingerprint, and a large incoming change can be undone. |
+| `src/sync.svelte.ts` | Running syncs: auto sync on phones, answering other devices, pairing questions, versions, "Update from the PC". After a sync both sides compare a fingerprint, and a large incoming change can be undone. A short history stays on this device. |
 | `src/hold.svelte.ts`, `src/ui/HoldMenu.svelte` | Tap to open, press and hold (or right-click) for quick actions. |
 | `src/back.svelte.ts` | The phone's Back gesture closes the newest sheet or menu first. |
 | `src/ui/Sheet.svelte` | A sheet that slides up from the bottom. |
@@ -21,7 +21,7 @@ app at once. Fuwa Plan, Fuwa Focus and Fuwa Note are built on it.
 | `src/look/base.css` | Body text, headings, focus ring and reduced motion, the same in every app. |
 | `src/look/themes.ts` | Themes made from four colours (`tokens()`), readability checks, "Make it readable", dark partners, colours from a picture. |
 | `src/look/skins.ts` | The list of built-in themes (names, swatches, light or dark). |
-| `android/` | `padForSystemBars()`: pads the Android page by the status bar, the display cutout, the gesture bar and the keyboard. The bars show that app's own page colour. |
+| `android/` | `padForSystemBars()`: pads the Android page by the status bar, the display cutout, the gesture bar and the keyboard. The bars show that app's own page colour. `BackgroundSync` is an inexact Wi-Fi alarm, off until the app turns it on, with no notification. |
 
 ## Using it in an app
 

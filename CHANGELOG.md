@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.9.0 (6 December 2026)
+- One pairing on a computer can be shared by every Fuwa app. An app that already has its own key keeps it, so
+  devices it is already paired with still work. A new app with no key yet uses the shared one. Trusted devices
+  sync when they can see each other, with no notification and no extra prompt.
+- Settings → Sync keeps a short history on this device (a sync, a mismatch, a failure). The notes are not synced
+  and not uploaded.
+- Background sync is off until it is turned on. Android uses an inexact alarm, about every 30 minutes, and only
+  on Wi-Fi, with no notification. The desktop helper `fuwa-syncd` exits immediately while the switch is off, and
+  when it is on it only leaves a wake mark. It does not merge and does not open a connection.
+- Removing a lost device is remembered. A later introduction cannot put it back; pairing it with a code can.
+  The removal spreads to the other paired devices.
+- A new phone, after one pairing, can be given the app bundles this computer registered. Nothing is uploaded.
+
 ## 0.8.0 (6 December 2026)
 - A peer that understands deltas receives only the rows that changed since the shared base. A device that does
   not still gets the whole document. Expanding a delta is the same document as sending it all.

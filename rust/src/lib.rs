@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mine;
 pub mod p2p;
 pub mod release;
+pub mod share;
 pub mod state;
 pub mod update;
 
@@ -22,6 +23,11 @@ pub mod update;
 /// and an optional GitHub token live here, not inside one app. None when the home folder isn't known.
 pub(crate) fn shared_dir() -> Option<std::path::PathBuf> {
     data_home().map(|d| d.join("fuwa"))
+}
+
+/// The folder shared by every Fuwa app on this computer. None when the home folder isn't known.
+pub fn shared_folder() -> Option<std::path::PathBuf> {
+    shared_dir()
 }
 
 pub(crate) fn data_home() -> Option<std::path::PathBuf> {

@@ -190,6 +190,9 @@ pub struct Peer {
 pub struct Gone {
     pub id: String,
     pub at: u64,
+    /// A lost device. Introductions must not bring it back; only a new pairing with a code can.
+    #[serde(default)]
+    pub revoked: bool,
 }
 
 /// At most this many paired devices are taken from introductions, and this many "gone" notes kept.
@@ -254,6 +257,53 @@ pub fn forget(dir: &Path, id: &str) -> Res<()> {
     Ok(())
 }
 
+fn revoked_path(dir: &Path) -> PathBuf {
+    dir.join("revoked.json")
+}
+
+/// Ids that must not come back through an introduction. A new pairing with a code clears one.
+pub fn revoked(dir: &Path) -> Vec<String> {
+    std::fs::read(revoked_path(dir)).ok().and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()).unwrap_or_default()
+}
+
+pub fn is_revoked(dir: &Path, id: &str) -> bool {
+    revoked(dir).iter().any(|x| x == id)
+}
+
+fn save_revoked(dir: &Path, ids: &[String]) -> Res<()> {
+    std::fs::create_dir_all(dir).map_err(err)?;
+    let tmp = dir.join("revoked.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(ids).map_err(err)?).map_err(err)?;
+    std::fs::rename(&tmp, revoked_path(dir)).map_err(err)
+}
+
+/// Remove a lost device. It cannot be introduced again. Pairing it with a code is the only way back.
+pub fn revoke(dir: &Path, id: &str) -> Res<()> {
+    forget(dir, id)?;
+    if safe_id(id) {
+        if !is_revoked(dir, id) {
+            let mut ids = revoked(dir);
+            ids.push(id.to_string());
+            save_revoked(dir, &ids)?;
+        }
+        let mut g = gone(dir);
+        if let Some(n) = g.iter_mut().find(|n| n.id == id) {
+            n.revoked = true;
+        }
+        save_gone(dir, &g)?;
+    }
+    Ok(())
+}
+
+/// A code pairing is explicit. The device is trusted again.
+pub fn unrevoke(dir: &Path, id: &str) {
+    if !is_revoked(dir, id) {
+        return;
+    }
+    let ids: Vec<String> = revoked(dir).into_iter().filter(|x| x != id).collect();
+    let _ = save_revoked(dir, &ids);
+}
+
 /* ---------- introductions: pairing through a device you already trust ---------- */
 
 fn gone_path(dir: &Path) -> PathBuf {
@@ -279,7 +329,7 @@ fn note_gone(list: &mut Vec<Gone>, id: &str, at: u64) -> bool {
         }
         g.at = at;
     } else {
-        list.push(Gone { id: id.to_string(), at });
+        list.push(Gone { id: id.to_string(), at, revoked: false });
     }
     list.sort_by(|a, b| b.at.cmp(&a.at));
     list.truncate(MAX_GONE);
@@ -326,10 +376,22 @@ fn take_introductions(dir: &Path, me: &str, from: &str, from_name: &str, h: &Val
         }
         let at = sane(at);
         gone_changed |= note_gone(&mut notes, id, at);
-        if let Some(i) = list.iter().position(|p| p.id == id && p.since < at) {
-            list.remove(i);
-            let _ = std::fs::remove_file(base_path(dir, id));
-            peers_changed = true;
+        if g.get("revoked").and_then(Value::as_bool).unwrap_or(false) && !is_revoked(dir, id) {
+            let mut ids = revoked(dir);
+            ids.push(id.to_string());
+            let _ = save_revoked(dir, &ids);
+            if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
+                n.revoked = true;
+            }
+            gone_changed = true;
+        }
+        let drop = is_revoked(dir, id) || list.iter().any(|p| p.id == id && p.since < at);
+        if drop {
+            if let Some(i) = list.iter().position(|p| p.id == id) {
+                list.remove(i);
+                let _ = std::fs::remove_file(base_path(dir, id));
+                peers_changed = true;
+            }
         }
     }
 
@@ -337,7 +399,7 @@ fn take_introductions(dir: &Path, me: &str, from: &str, from_name: &str, h: &Val
         let (Some(id), Some(key)) = (e.get("id").and_then(Value::as_str), e.get("key").and_then(Value::as_str)) else { continue };
         // The id must be the one its key gives, so an entry can't pose as another device.
         let Some(raw) = unhex(key).filter(|k| k.len() == 32) else { continue };
-        if !safe_id(id) || device_id(&raw) != id || id == me || id == from {
+        if !safe_id(id) || device_id(&raw) != id || id == me || id == from || is_revoked(dir, id) {
             continue;
         }
         let key = hex(&raw);
@@ -1082,6 +1144,7 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
                 c.send(&json!({"t": "no"}), &[])?;
                 return Ok(());
             }
+            unrevoke(&st.dir, &id);
             remember(&st.dir, Peer { id: id.clone(), name: name.clone(), key: hex(&c.remote), host: peer_ip, port, kind, since: now_ms(), ..Default::default() })?;
             // Tell it about this device's other devices first, so they aren't sent back to it as new.
             c.send(&with_intros(&st.dir, json!({"t": "paired", "name": st.name(), "id": keys.id(), "kind": MY_KIND})), &[])?;
@@ -1092,7 +1155,7 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
             let mut c = handshake(s, keys, None, false)?;
             let id = device_id(&c.remote);
             let known = peers(&st.dir).into_iter().find(|p| p.id == id && unhex(&p.key).as_deref() == Some(&c.remote[..]));
-            if known.is_none() {
+            if known.is_none() || is_revoked(&st.dir, &id) {
                 let _ = c.send(&json!({"t": "error", "msg": "That device doesn't know this one any more. Pair again."}), &[]);
                 return Err("unknown device".into());
             }
@@ -1380,6 +1443,7 @@ pub fn pair(dir: &Path, keys: &Keys, t: &Target, my_name: &str) -> Res<Peer> {
     let name = clean_name(h.get("name").and_then(Value::as_str), "PC");
     let kind = their_kind(&h);
     let p = Peer { id: device_id(&c.remote), name, key: hex(&c.remote), host: t.host.clone(), port: t.port, kind, since: now_ms(), ..Default::default() };
+    unrevoke(dir, &p.id);
     remember(dir, p.clone())?;
     take_introductions(dir, &keys.id(), &p.id, &p.name, &h);
     Ok(p)
@@ -1893,6 +1957,30 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(pc.applied.lock().unwrap().as_deref(), Some("{\"from\":\"same\"}"));
         st.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_revoked_device_stays_gone_on_four_devices() {
+        let lost = keys(&tmp("lost-key")).unwrap();
+        let id = lost.id();
+        let dirs: Vec<PathBuf> = (0..4).map(|i| tmp(&format!("revoke-{i}"))).collect();
+        for d in &dirs {
+            remember(d, Peer { id: id.clone(), name: "Lost phone".into(), key: hex(&lost.public), since: 1, ..Default::default() }).unwrap();
+        }
+        revoke(&dirs[0], &id).unwrap();
+        let hello = with_intros(&dirs[0], json!({"t": "hello"}));
+        for d in dirs.iter().skip(1) {
+            take_introductions(d, "aaaaaaaa", "bbbbbbbb", "Desk", &hello);
+            assert!(peers(d).iter().all(|p| p.id != id));
+            assert!(is_revoked(d, &id));
+        }
+        // A later introduction, with a newer "since", still cannot bring it back.
+        let again = json!({"t":"hello","peers":[{"id": id, "name": "Lost phone", "key": hex(&lost.public), "since": now_ms()}]});
+        take_introductions(&dirs[1], "aaaaaaaa", "bbbbbbbb", "Desk", &again);
+        assert!(peers(&dirs[1]).iter().all(|p| p.id != id));
+        unrevoke(&dirs[1], &id);
+        remember(&dirs[1], Peer { id: id.clone(), name: "Lost phone".into(), key: hex(&lost.public), since: now_ms(), ..Default::default() }).unwrap();
+        assert!(peers(&dirs[1]).iter().any(|p| p.id == id));
     }
 
     #[test]

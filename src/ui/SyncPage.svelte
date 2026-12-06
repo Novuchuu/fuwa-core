@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { onDesktopApp, syncForget, syncOffer, syncOfferCancel, syncPair, openCamera, type PairOffer } from '../native';
+  import { onDesktopApp, syncForget, syncRevoke, syncOffer, syncOfferCancel, syncPair, openCamera, type PairOffer } from '../native';
   import type { Sync } from '../sync.svelte';
   import { newerVersion, phoneUpdate } from '../versions';
 
@@ -21,6 +21,7 @@
   let nowMs = $state(Date.now());
   onMount(() => {
     s.refreshPeers();
+    s.loadBackground();
     const t = setInterval(() => (nowMs = Date.now()), 1000);
     return () => clearInterval(t);
   });
@@ -60,6 +61,12 @@
   async function forget(id: string) {
     forgetting = '';
     await syncForget(id).catch(() => {});
+    await s.refreshPeers();
+  }
+  async function lost(id: string) {
+    forgetting = '';
+    const result = await syncRevoke(id);
+    msg = result === 'ok' ? 'Removed. Your other devices drop it at their next sync.' : 'This app has not added removing a lost device yet.';
     await s.refreshPeers();
   }
 
@@ -175,6 +182,7 @@
     {/each}
 
     <h3>PAIRED DEVICES</h3>
+    <p class="sub note">Paired devices sync quietly whenever they can see each other. No notification is shown.</p>
     <div class="card list">
       {#each sync.peers as p (p.id)}
         <div class="peer">
@@ -183,6 +191,7 @@
           {#if !pc}<button class="btn sm" type="button" disabled={!!sync.busy || s.versionState(p) === 'update-me' || s.versionState(p) === 'update-them'} onclick={() => now(p.id)}>Sync now</button>{/if}
           {#if forgetting === p.id}
             <button class="lnk danger" type="button" onclick={() => forget(p.id)}>Unpair</button>
+            <button class="lnk danger" type="button" onclick={() => lost(p.id)}>Lost</button>
             <button class="lnk" type="button" onclick={() => (forgetting = '')}>Keep</button>
           {:else}
             <button class="x" type="button" aria-label="Unpair {p.name}" onclick={() => (forgetting = p.id)}>✕</button>
@@ -208,6 +217,20 @@
     {/if}
     {#if msg}<p class="sub msg" aria-live="polite">{msg}</p>{/if}
 
+    <h3>ON THIS DEVICE</h3>
+    <div class="card list">
+      {#each [...sync.history].slice(-8).reverse() as n (`${n.at}-${n.kind}-${n.detail}`)}
+        <div class="peer">
+          <span class="what"><b>{n.kind === 'fail' ? 'Did not sync' : n.kind === 'ok' ? 'Synced' : 'Checked'}</b><small>{n.detail}</small></span>
+        </div>
+      {:else}
+        <p class="sub pad">No syncs yet. Notes stay on this device.</p>
+      {/each}
+    </div>
+
+    <label class="card toggle"><span><b>Sync in the background</b><small>Off unless you turn it on. No notification, and only with devices you already paired.</small></span><input type="checkbox" checked={sync.background} onchange={(e) => s.setBackground(e.currentTarget.checked)} /></label>
+    {#if sync.backgroundNote}<p class="sub note">{sync.backgroundNote}</p>{/if}
+
     {#if !pc}
       <label class="card toggle"><span><b>Sync on this Wi-Fi</b><small>When you open the app, and every few minutes</small></span><input type="checkbox" checked={sync.auto} onchange={(e) => s.setAuto(e.currentTarget.checked)} /></label>
       {#if olderPc}
@@ -222,6 +245,7 @@
     {/if}
 
     <h3>PAIR A NEW DEVICE</h3>
+    <p class="sub note">Pair a new phone once. It receives this app's data and the devices you already trust. Other Fuwa apps on this computer use that same pairing.</p>
     <div class="card padded">
       <div class="row">
         <button class="btn dark" type="button" onclick={startPairing}>Show a code</button>
