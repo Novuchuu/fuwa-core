@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.10.0 (6 December 2026)
+- A paired device can be reached on the phone's hotspot or over a USB cable. The last address is still tried
+  first, then discovery, then an address the person typed, then the usual hotspot and USB gateways.
+  A public address is refused, and a connection that is not on this network is dropped. The paired key still has to match.
+- Away from home is off until it is turned on. It writes an encrypted file in a folder the person chooses.
+  The key stays on the device and is shared only inside a sync that is already encrypted. Fuwa does not upload
+  the file and does not pick a server. Pictures still move on the direct link.
+
 ## 0.9.0 (6 December 2026)
 - One pairing on a computer can be shared by every Fuwa app. An app that already has its own key keeps it, so
   devices it is already paired with still work. A new app with no key yet uses the shared one. Trusted devices

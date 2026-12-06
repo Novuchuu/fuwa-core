@@ -25,6 +25,9 @@ import {
   syncGetPcUpdate,
   syncBackground,
   syncSetBackground,
+  syncAway,
+  syncAwayCollect,
+  syncAwayPublish,
   fetchOfficialRelease,
   cacheOfficialRelease,
   launchInstaller,
@@ -236,6 +239,41 @@ export function createSync<D>(a: SyncAdapter<D>) {
     if (sync.check && sync.check.from === peerName(id)) sync.check = null;
   }
 
+  function reachError(message: string): boolean {
+    const m = message.toLowerCase();
+    return m.includes('reach') || m.includes('wi-fi') || m.includes('wifi') || m.includes('hotspot') || m.includes('cable') || m.includes('local network');
+  }
+
+  /** When the devices cannot see each other, merge what they left in the encrypted folder. Off unless that folder is on. */
+  async function tryAway(id: string): Promise<boolean> {
+    if (typeof syncAway !== 'function' || typeof syncAwayCollect !== 'function') return false;
+    const state = await syncAway().catch(() => ({ on: false, path: '' }));
+    if (!state.on) return false;
+    const parts = await syncAwayCollect().catch(() => [] as { id: string; data: string }[]);
+    if (!parts.length) return false;
+    const before = withoutFingerprint(a.synced());
+    let merged = before;
+    let used = 0;
+    for (const part of parts) {
+      try {
+        const raw = JSON.parse(part.data) as unknown;
+        const theirs = retainUnknown(withoutFingerprint(a.clean(JSON.stringify(withoutFingerprint(raw)))), raw);
+        merged = a.merge(null, merged, theirs);
+        used += 1;
+      } catch {
+        /* a file that isn't this app's document */
+      }
+    }
+    if (!used) return false;
+    maybeSnapshot(id, before, merged);
+    a.apply(merged);
+    noteCame(id, before, merged);
+    if (!(await a.saveNow())) throw new Error("Synced, but this device couldn't save. Free up some space.");
+    if (typeof syncAwayPublish === 'function') await syncAwayPublish(JSON.stringify(merged)).catch(() => {});
+    logNote(id, 'ok', `Synced with ${peerName(id)} from the folder.`);
+    return true;
+  }
+
   /** Sync with one paired device. Throws a message fit to show. */
   async function syncWith(id: string): Promise<'done' | 'skip'> {
     if (sync.busy) return 'skip';
@@ -252,6 +290,10 @@ export function createSync<D>(a: SyncAdapter<D>) {
           logNote(id, 'fail', explainFailure((e as Error).message));
           sync.msg = '';
           return 'skip';
+        }
+        if (reachError((e as Error).message) && (await tryAway(id))) {
+          sync.msg = '';
+          return 'done';
         }
         throw e;
       }

@@ -10,9 +10,11 @@
 
 use std::sync::OnceLock;
 
+pub mod away;
 pub mod backup;
 pub mod mcp;
 pub mod mine;
+pub mod near;
 pub mod p2p;
 pub mod release;
 pub mod share;

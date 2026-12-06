@@ -1117,7 +1117,10 @@ pub fn answer_discovery(state: Arc<HostState>, id: String, port: u16) -> Res<()>
 
 fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()> {
     s.set_read_timeout(Some(IO_TIMEOUT)).map_err(err)?;
-    let peer_ip = s.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+    let peer_ip = match s.peer_addr() {
+        Ok(a) if is_local(a.ip()) => a.ip().to_string(),
+        _ => return Err("That connection isn't on this network.".into()),
+    };
     let mode = read_frame(&mut s, 16)?;
     match mode.as_slice() {
         b"PAIR" => {
@@ -1261,6 +1264,7 @@ fn expand_if_delta(dir: &Path, id: &str, text: &str) -> Res<String> {
 /// Returns how many files moved, and the port the other device listens on (0 if it doesn't).
 fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, their_name: &str) -> Res<(usize, u16)> {
     let (h, _) = c.expect("hello")?;
+    crate::away::note_key(&st.dir, me, id, &h);
     // Answer with this device's list as it was, then take theirs.
     let intros = introductions(&st.dir);
     take_introductions(&st.dir, me, id, their_name, &h);
@@ -1280,14 +1284,14 @@ fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, th
     let (their_compat, their_delta, their_media) = caps(&h);
     if format != crate::app().format && !their_compat {
         // Different data formats, and this device did not say it can keep unknown fields. Nothing is exchanged.
-        c.send(&add(json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "compat": 1, "delta": 1, "media": 1})), &[])?;
+        c.send(&add(crate::away::attach(&st.dir, json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "compat": 1, "delta": 1, "media": 1}))), &[])?;
         return Err("different version".into());
     }
     let Some(data) = ui.begin(id) else {
         c.send(&json!({"t": "busy"}), &[])?;
         return Err("busy".into());
     };
-    c.send(&add(json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND, "compat": 1, "delta": if their_delta { 1 } else { 0 }, "media": if their_media { 1 } else { 0 }})), data.as_bytes())?;
+    c.send(&add(crate::away::attach(&st.dir, json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND, "compat": 1, "delta": if their_delta { 1 } else { 0 }, "media": if their_media { 1 } else { 0 }}))), data.as_bytes())?;
     let (h, merged) = c.recv()?;
     match h.get("t").and_then(Value::as_str) {
         Some("merged") => {}
@@ -1406,7 +1410,7 @@ fn connect_for(host: &str, port: u16, wait: Duration) -> Res<TcpStream> {
         .filter(|ip| is_local(*ip))
         .map(|ip| SocketAddr::new(ip, port))
         .ok_or("That address isn't on your local network.")?;
-    TcpStream::connect_timeout(&addr, wait).map_err(|_| "Couldn't reach it. Is it on the same Wi-Fi with the app open?".to_string())
+    TcpStream::connect_timeout(&addr, wait).map_err(|_| "Couldn't reach it. Same Wi-Fi, the phone's hotspot, or a USB cable, with the app open.".to_string())
 }
 
 fn connect(host: &str, port: u16) -> Res<TcpStream> {
@@ -1511,32 +1515,64 @@ pub struct Opened {
     pub compat: bool,
 }
 
-/// Reach a paired PC (where it was last, or wherever it answers on the network) and prove it's the same one.
+/// Reach a paired device and prove it's the same one.
+/// The last address, then discovery, then an address the person typed, then a hotspot or USB gateway.
+/// A public address is never dialled. The paired key still has to match.
 fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan, (String, u16))> {
     let peer = peers(dir).into_iter().find(|p| p.id == peer_id).ok_or("Not paired with that device.")?;
     let key = unhex(&peer.key).ok_or("bad key")?;
-    // The address from the last sync, for a fraction of a second, then discovery.
-    let first = if peer.port == 0 { Err("not listening".to_string()) } else { connect_for(&peer.host, peer.port, REMEMBERED_WAIT) };
-    let stream = match first {
-        Ok(s) => Ok((s, (peer.host.clone(), peer.port))),
-        Err(e) => match discover(&peer.id) {
-            Some((h, p)) => connect(&h, p).map(|s| (s, (h, p))),
-            None => Err(e),
-        },
+    let fallback = if peer.port != 0 { peer.port } else { crate::app().tcp_port };
+    let mut last = "Couldn't reach it. Same Wi-Fi, the phone's hotspot, or a USB cable, with the app open.".to_string();
+    let mut try_one = |host: &str, port: u16, wait: Duration| -> Option<(Chan, (String, u16))> {
+        if port == 0 {
+            return None;
+        }
+        let Ok((host, _)) = crate::near::accept_host(host) else { return None };
+        let mut s = connect_for(&host, port, wait).ok()?;
+        if write_frame(&mut s, mode).is_err() {
+            return None;
+        }
+        match handshake(s, keys, None, true) {
+            Ok(c) if c.remote == key => Some((c, (host, port))),
+            Ok(_) => {
+                last = "That isn't the device you paired with.".into();
+                None
+            }
+            Err(e) => {
+                last = e;
+                None
+            }
+        }
     };
-    let (mut s, host) = stream?;
-    s.set_read_timeout(Some(IO_TIMEOUT)).map_err(err)?;
-    write_frame(&mut s, mode)?;
-    let c = handshake(s, keys, None, true)?;
-    if c.remote != key {
-        return Err("That isn't the device you paired with.".into());
+    if peer.port != 0 {
+        if let Some((c, host)) = try_one(&peer.host, peer.port, REMEMBERED_WAIT) {
+            return Ok((peer, c, host));
+        }
     }
-    Ok((peer, c, host))
+    if let Some((h, p)) = discover(&peer.id) {
+        if let Some((c, host)) = try_one(&h, p, Duration::from_secs(3)) {
+            return Ok((peer, c, host));
+        }
+    }
+    for host in crate::near::direct_hosts(dir).into_iter().chain(crate::near::near_hosts()) {
+        if let Some((c, host)) = try_one(&host, fallback, REMEMBERED_WAIT) {
+            return Ok((peer, c, host));
+        }
+    }
+    Err(last)
+}
+
+/// Pair using an address the person typed (a hotspot gateway or the USB tether address).
+pub fn pair_at(dir: &Path, keys: &Keys, host: &str, code: &str, my_name: &str) -> Res<Peer> {
+    let (host, port) = crate::near::accept_host(host)?;
+    let port = port.unwrap_or(crate::app().tcp_port);
+    crate::near::remember_direct(dir, &host)?;
+    pair(dir, keys, &Target { host, port, code: code.to_string(), key: String::new(), name: String::new(), kind: String::new() }, my_name)
 }
 
 pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let (peer, mut c, host) = reach(dir, keys, peer_id, b"SYNC")?;
-    c.send(&with_intros(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND, "compat": 1, "delta": 1, "media": 1})), &[])?;
+    c.send(&with_intros(dir, crate::away::attach(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND, "compat": 1, "delta": 1, "media": 1}))), &[])?;
     // The PC saves first, which can take a moment.
     let (h, data) = match c.recv() {
         Ok(r) => r,
@@ -1545,6 +1581,7 @@ pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let t = h.get("t").and_then(Value::as_str);
     if t == Some("version") || t == Some("data") {
         take_introductions(dir, &keys.id(), &peer.id, &peer.name, &h);
+        crate::away::note_key(dir, &keys.id(), &peer.id, &h);
         let (version, format) = their_version(&h);
         let apk = h.get("apk").and_then(Value::as_bool).unwrap_or(false);
         note_version(dir, &peer.id, &version, format, apk, their_setup(&h), their_skew(&h), their_best(&h));
