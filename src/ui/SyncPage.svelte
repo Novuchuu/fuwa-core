@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { onDesktopApp, syncForget, syncRevoke, syncOffer, syncOfferCancel, syncPair, openCamera, type PairOffer } from '../native';
+  import { onDesktopApp, syncForget, syncRevoke, syncOffer, syncOfferCancel, syncPair, syncPairAt, syncRememberDirect, syncAway, syncAwaySet, openCamera, type PairOffer } from '../native';
   import type { Sync } from '../sync.svelte';
   import { newerVersion, phoneUpdate } from '../versions';
 
@@ -22,6 +22,10 @@
   onMount(() => {
     s.refreshPeers();
     s.loadBackground();
+    syncAway().then((a) => {
+      awayOn = a.on;
+      if (a.path) awayPath = a.path;
+    });
     const t = setInterval(() => (nowMs = Date.now()), 1000);
     return () => clearInterval(t);
   });
@@ -102,6 +106,46 @@
 
   let code = $state('');
   let pairing = $state(false);
+  let direct = $state('');
+  let awayPath = $state('');
+  let awayOn = $state(false);
+  let awayNote = $state('');
+  async function useDirect() {
+    msg = '';
+    const host = direct.trim();
+    if (!host) return;
+    if (code.length === 6) {
+      pairing = true;
+      try {
+        const p = await syncPairAt(host, code);
+        code = '';
+        await s.refreshPeers();
+        await now(p.id);
+      } catch (e) {
+        msg = (e as Error).message;
+      } finally {
+        pairing = false;
+      }
+      return;
+    }
+    const result = await syncRememberDirect(host);
+    msg = result === 'ok' ? 'Saved. The next sync will try this address.' : 'This app has not added hotspot or USB addresses yet.';
+  }
+  async function setAway(on: boolean) {
+    if (on && !awayPath.trim()) {
+      awayOn = false;
+      awayNote = 'Type a folder on this device first. Nothing is sent anywhere.';
+      return;
+    }
+    const result = await syncAwaySet(on ? awayPath.trim() : null);
+    if (result === 'missing') {
+      awayOn = false;
+      awayNote = 'This app has not added away-from-home sync yet.';
+      return;
+    }
+    awayOn = on;
+    awayNote = on ? 'An encrypted file in that folder. Only devices you already paired can read it.' : '';
+  }
   async function pairCode() {
     msg = '';
     pairing = true;
@@ -231,6 +275,12 @@
     <label class="card toggle"><span><b>Sync in the background</b><small>Off unless you turn it on. No notification, and only with devices you already paired.</small></span><input type="checkbox" checked={sync.background} onchange={(e) => s.setBackground(e.currentTarget.checked)} /></label>
     {#if sync.backgroundNote}<p class="sub note">{sync.backgroundNote}</p>{/if}
 
+    <div class="card padded">
+      <label class="toggle bare"><span><b>Sync away from home</b><small>Off unless you turn it on. Ciphertext only, in a folder you choose. Nothing is uploaded.</small></span><input type="checkbox" checked={awayOn} onchange={(e) => setAway(e.currentTarget.checked)} /></label>
+      <input class="addr" type="text" autocomplete="off" placeholder="Folder on this device" aria-label="Folder for the encrypted file" bind:value={awayPath} />
+      {#if awayNote}<p class="sub">{awayNote}</p>{/if}
+    </div>
+
     {#if !pc}
       <label class="card toggle"><span><b>Sync on this Wi-Fi</b><small>When you open the app, and every few minutes</small></span><input type="checkbox" checked={sync.auto} onchange={(e) => s.setAuto(e.currentTarget.checked)} /></label>
       {#if olderPc}
@@ -259,6 +309,12 @@
         </form>
       {/if}
     </div>
+    <h3>HOTSPOT OR USB</h3>
+    <p class="sub note">Use the phone's hotspot, or a USB cable. Type the address, such as 192.168.43.1. A public address is refused. With a 6-digit code this pairs. Without one, the next sync tries the address.</p>
+    <form class="card padded" onsubmit={(e) => { e.preventDefault(); useDirect(); }}>
+      <input class="addr" type="text" inputmode="decimal" autocomplete="off" placeholder="192.168.43.1" aria-label="Address on the hotspot or USB cable" bind:value={direct} />
+      <button class="btn dark" type="submit" disabled={!direct.trim() || pairing}>Use this address</button>
+    </form>
     {#if what}<p class="sub note">{what}</p>{/if}
   {/if}
 </div>
@@ -291,6 +347,8 @@
   .toggle span { display: flex; flex-direction: column; }
   .toggle input { width: 22px; height: 22px; accent-color: var(--ink, #3b3744); }
   .code { flex: 1; min-width: 0; height: 44px; border: 0; border-radius: 14px; background: var(--bg, #f4f0eb); padding: 0 14px; font: inherit; font-size: 18px; letter-spacing: 4px; color: var(--ink, #3b3744); }
+  .addr { width: 100%; box-sizing: border-box; height: 44px; border: 0; border-radius: 14px; background: var(--bg, #f4f0eb); padding: 0 14px; font: inherit; font-size: 15px; color: var(--ink, #3b3744); }
+  .toggle.bare { padding: 0; }
   .pair { padding: 16px; display: grid; justify-items: center; gap: 10px; text-align: center; }
   .qr { width: 220px; max-width: 70vw; background: #fff; border-radius: 14px; padding: 10px; }
   .qr :global(svg) { width: 100%; height: auto; display: block; }

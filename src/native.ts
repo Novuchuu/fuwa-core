@@ -328,6 +328,69 @@ export async function syncSetBackground(on: boolean): Promise<'ok' | 'missing'> 
   }
 }
 
+/** Remember a hotspot or USB address. A public address is refused by the native side. */
+export async function syncRememberDirect(host: string): Promise<'ok' | 'missing'> {
+  if (!canSync()) return 'missing';
+  try {
+    await invoke('sync_remember_direct', { host });
+    return 'ok';
+  } catch {
+    return 'missing';
+  }
+}
+
+/** Pair at an address the person typed, with the 6-digit code. */
+export async function syncPairAt(host: string, code: string): Promise<SyncPeer> {
+  const name = deviceName();
+  try {
+    return await invoke<SyncPeer>('sync_pair_at', { host, code, name });
+  } catch (e) {
+    throw msg(e, "Couldn't pair at that address.");
+  }
+}
+
+/** Whether an encrypted folder is in use. Off when the app has not added it. */
+export async function syncAway(): Promise<{ on: boolean; path: string }> {
+  if (!canSync()) return { on: false, path: '' };
+  try {
+    const r = await invoke<{ on?: boolean; path?: string }>('sync_away');
+    return { on: r?.on === true, path: String(r?.path ?? '').slice(0, 300) };
+  } catch {
+    return { on: false, path: '' };
+  }
+}
+
+/** Turn the encrypted folder on (a folder on this device) or off (`null`). */
+export async function syncAwaySet(path: string | null): Promise<'ok' | 'missing'> {
+  if (!canSync()) return 'missing';
+  try {
+    await invoke('sync_set_away', { path });
+    return 'ok';
+  } catch {
+    return 'missing';
+  }
+}
+
+/** Documents other paired devices left in the folder. Empty when the switch is off. */
+export async function syncAwayCollect(): Promise<{ id: string; data: string }[]> {
+  if (!canSync()) return [];
+  try {
+    const list = await invoke<{ id: string; data: string }[]>('sync_away_collect');
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((p) => ({ id: String(p.id).slice(0, 40), data: String(p.data ?? '') }))
+      .filter((p) => p.data.length > 0 && p.data.length < 8_000_000);
+  } catch {
+    return [];
+  }
+}
+
+/** Leave this device's document in the folder, as ciphertext. */
+export async function syncAwayPublish(data: string): Promise<void> {
+  if (!canSync()) return;
+  await invoke('sync_away_publish', { data });
+}
+
 /** Start pairing (show a code). Throws a message fit to show. */
 export async function syncOffer(): Promise<PairOffer> {
   try {
