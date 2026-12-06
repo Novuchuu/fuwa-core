@@ -1,12 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { merge3 } from '../src/merge';
-import { explainFailure, readNotes, rememberSync } from '../src/syncCheck';
+import { absorbHistory, explainFailure, readNotes, rememberSync } from '../src/syncCheck';
 
 type Doc = { items: { id: string; title: string; mod: number }[] };
 
 const spec = { lists: ['items'] };
 
 describe('sync history', () => {
+  it('keeps a background-sync note on this device and drops a line that carries a document', () => {
+    localStorage.removeItem('fuwa-sync-log:Plan');
+    localStorage.removeItem('fuwa-sync-log:Note');
+    const notes = absorbHistory('Plan', [
+      { at: 2, peer: 'Phone', kind: 'ok', detail: 'Synced with Phone.' },
+      { at: 3, peer: 'Phone', kind: 'ok', detail: 'x'.repeat(161) }
+    ]);
+    expect(notes).toEqual([{ at: 2, peer: 'Phone', kind: 'ok', detail: 'Synced with Phone.' }]);
+    expect(readNotes('Plan').some((n) => n.detail.includes('Synced with Phone.'))).toBe(true);
+    expect(readNotes('Note')).toEqual([]);
+    expect(JSON.stringify(readNotes('Plan'))).not.toContain('title');
+  });
+
   it('explains a failure without copying the document', () => {
     expect(explainFailure('VERSION 2')).toMatch(/update/);
     expect(explainFailure('Could not reach the device')).toMatch(/Wi-Fi/);

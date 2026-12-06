@@ -24,6 +24,7 @@ import {
   syncGetUpdate,
   syncGetPcUpdate,
   syncBackground,
+  syncHistory,
   syncSetBackground,
   syncAway,
   syncAwayCollect,
@@ -38,6 +39,7 @@ import {
 import { emptyClock, same, type Clock } from './merge';
 import {
   claimedFingerprint,
+  absorbHistory,
   explainFailure,
   fingerprint,
   isLargeChange,
@@ -159,6 +161,8 @@ export function createSync<D>(a: SyncAdapter<D>) {
 
   async function loadBackground(): Promise<void> {
     sync.background = await syncBackground();
+    const extra = await syncHistory();
+    if (extra.length) sync.history = absorbHistory(a.appName, extra);
   }
 
   async function setBackground(on: boolean): Promise<void> {

@@ -5,7 +5,7 @@ app at once. Fuwa Plan, Fuwa Focus and Fuwa Note are built on it.
 
 | Part | What it is |
 | --- | --- |
-| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). `share` keeps one pairing for every app on this computer, a lost-device revoke, and an opt-in background-sync switch. `near` reaches a paired device on a hotspot or a USB cable, and refuses a public address. `away` is an optional encrypted file in a folder the person picks, off by default. A remembered address is tried first. Pictures and sounds are content-addressed and can resume. Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. |
+| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). `share` keeps one pairing for every app on this computer, a lost-device revoke, and an opt-in background-sync switch. `near` reaches a paired device on a hotspot or a USB cable, and refuses a public address. `away` is an optional encrypted file in a folder the person picks, off by default. A remembered address is tried first. Pictures and sounds are content-addressed and can resume. Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. `syncd::run` is the Windows background helper: one quiet pass with paired devices on this network, or the encrypted folder when that is on, then it exits. |
 | `src/native.ts` | The page's side of the native calls (notifications, data file, backups, buzz, clipboard, sync). Does nothing in a plain browser. |
 | `src/saver.svelte.ts` | Saving in batches (`save()`, `saveNow()`), to the data file in the app or localStorage in a browser. |
 | `src/merge.ts` | Three-way merge for sync: lists matched by id, fields compared one by one. A row that only has `mod` still lets the newer time win, so saved data stays as it is. A row stamped with `touch` uses a per-device version, so a wrong clock cannot pick the winner, and `bury` leaves a tombstone so a delete does not come back. |
@@ -59,6 +59,125 @@ Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa app
 | Cards | `app.fuwacards` | http://localhost:1470 | 47325 | 47326 |
 
 `SYNC_FORMAT` stays in that same `lib.rs`. Core does not define it. Pick the next free pair for a new app and add it to this table.
+
+## Background sync on Windows
+
+`fuwa_core::syncd::run` does one quiet pass and exits. No window, no notification, no server. It talks only to devices this computer has already paired, and only on this network (a public address is refused before any connection). If none of them can be reached and the encrypted folder is on, it merges that folder instead. While background sync is off it returns without reading the app's files and without opening a socket. Each try is appended to `sync/history.json` in the app's data folder. The Sync page shows those notes when the app exposes `sync_history`.
+
+Ship it with Tauri's `bundle.externalBin`, not an NSIS hook. Tauri 2's NSIS bundler copies the sidecar into the install folder and strips `-<target-triple>`, so the file next to the app exe is `fuwa-syncd.exe`. `tauri build` stops if that staged file is missing, instead of producing an installer whose startup entry points at a file it did not ship. An NSIS hook runs on the machine that installs the app and cannot see the cargo target directory.
+
+**1. `src-tauri/src/bin/fuwa-syncd.rs`**
+
+Copy the `AppInfo` this app already passes to `configure`. The identifier is the one in the table above.
+
+```rust
+//! Quiet background sync. No window. Exits when the pass finishes.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+const INFO: fuwa_core::AppInfo = fuwa_core::AppInfo {
+    scheme: "fuwaplan",
+    slug: "fuwa-plan",
+    version: env!("CARGO_PKG_VERSION"),
+    format: 1, // SYNC_FORMAT from this app's lib.rs
+    tcp_port: 47323,
+    discovery_port: 47324,
+};
+
+fn data_dir() -> Option<std::path::PathBuf> {
+    fuwa_core::syncd::app_data_dir("com.novuchuu.fuwaplan")
+}
+
+fn main() {
+    fuwa_core::configure(INFO);
+    std::process::exit(fuwa_core::syncd::run(fuwa_core::syncd::SyncdConfig {
+        app_id: INFO.slug,
+        data_dir_resolver: data_dir,
+        lists: &[], // or the page's list keys, for example &["items"]
+    }));
+}
+```
+
+Focus uses `app.fuwafocus` and ports 47321/47322, Note `app.fuwanote` and 47331/47332, Cards `app.fuwacards` and 47325/47326. `lists` left empty treats every top-level array of `{ id }` records as a list.
+
+In `src-tauri/Cargo.toml`:
+
+```toml
+[[bin]]
+name = "fuwa-syncd"
+path = "src/bin/fuwa-syncd.rs"
+```
+
+**2. `src-tauri/tauri.conf.json`**
+
+```json
+"bundle": {
+  "externalBin": ["binaries/fuwa-syncd"]
+}
+```
+
+The path is relative to `tauri.conf.json`. The file on disk must be named with the target triple, for example `src-tauri/binaries/fuwa-syncd-x86_64-pc-windows-msvc.exe`.
+
+**3. Build it before `tauri build`**
+
+`package.json`:
+
+```json
+"build:syncd": "cargo build --release --bin fuwa-syncd --manifest-path src-tauri/Cargo.toml && node scripts/stage-syncd.mjs",
+"desktop": "npm run build:syncd && tauri build"
+```
+
+`scripts/stage-syncd.mjs`:
+
+```js
+import { execSync } from 'node:child_process';
+import { copyFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const host = execSync('rustc -vV', { encoding: 'utf8' }).match(/host: (\S+)/)[1];
+const ext = host.includes('windows') ? '.exe' : '';
+const targetDir = process.env.CARGO_TARGET_DIR || join('src-tauri', 'target');
+const src = join(targetDir, 'release', `fuwa-syncd${ext}`);
+const destDir = join('src-tauri', 'binaries');
+mkdirSync(destDir, { recursive: true });
+copyFileSync(src, join(destDir, `fuwa-syncd-${host}${ext}`));
+```
+
+**Startup entry, and the fallback.** Call this from startup and from `sync_set_background`, after the shared switch is saved. The value name is `fuwa-syncd-<slug>`, so the four apps do not replace one another. When the switch is off the value is removed. When `fuwa-syncd.exe` is missing, the entry is `"<app exe>" --fuwa-background`.
+
+```rust
+if let Ok(exe) = std::env::current_exe() {
+    let _ = fuwa_core::syncd::apply_windows_startup(&root, &exe, fuwa_core::app().slug);
+}
+```
+
+Handle the flag before any window exists, with the same `run` call. Otherwise the fallback only leaves a wake file and nothing syncs until the next launch.
+
+```rust
+fn main() {
+    if std::env::args().any(|arg| arg == "--fuwa-background") {
+        fuwa_core::configure(INFO);
+        std::process::exit(fuwa_core::syncd::run(fuwa_core::syncd::SyncdConfig {
+            app_id: INFO.slug,
+            data_dir_resolver: data_dir,
+            lists: &[],
+        }));
+    }
+    // the normal app window
+}
+```
+
+So the Sync page can show the helper's notes, add this command and include it in `generate_handler`:
+
+```rust
+#[tauri::command]
+fn sync_history(app: tauri::AppHandle) -> Vec<fuwa_core::syncd::Note> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| fuwa_core::syncd::read_history(&dir.join("sync")))
+        .unwrap_or_default()
+}
+```
 
 ## Updating a PC from a phone
 
