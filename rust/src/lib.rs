@@ -11,10 +11,39 @@
 use std::sync::OnceLock;
 
 pub mod backup;
+pub mod mcp;
 pub mod mine;
 pub mod p2p;
+pub mod release;
 pub mod state;
 pub mod update;
+
+/// The folder shared by every Fuwa app on this computer (`…/fuwa`). Settings for the local MCP server
+/// and an optional GitHub token live here, not inside one app. None when the home folder isn't known.
+pub(crate) fn shared_dir() -> Option<std::path::PathBuf> {
+    data_home().map(|d| d.join("fuwa"))
+}
+
+pub(crate) fn data_home() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        return std::env::var_os("APPDATA").map(std::path::PathBuf::from);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join("Library/Application Support"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
+            if !x.is_empty() {
+                return Some(std::path::PathBuf::from(x));
+            }
+        }
+        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+    }
+}
 
 /// Who this app is, for syncing and file names. Each app sets this once from its `lib.rs`.
 #[derive(Debug, Clone)]

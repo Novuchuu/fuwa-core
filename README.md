@@ -14,7 +14,8 @@ app at once. Fuwa Plan, Fuwa Focus and Fuwa Note are built on it.
 | `src/back.svelte.ts` | The phone's Back gesture closes the newest sheet or menu first. |
 | `src/ui/Sheet.svelte` | A sheet that slides up from the bottom. |
 | `src/ui/SyncPage.svelte`, `PairAsk.svelte`, `SyncToast.svelte` | Settings → Sync, the pairing questions, and the "Synced with …" line. |
-| `src/versions.ts`, `src/ui/UpdateBanner.svelte` | Version checks between paired devices, and the small "has a newer version" card under the top bar. |
+| `src/versions.ts`, `src/ui/UpdateBanner.svelte` | Version checks between paired devices, and the small "has a newer version" card under the top bar. On a PC that card can update from a paired phone, or, if you ask, from GitHub Releases. |
+| `src/mcp.ts`, `src/ui/McpSettings.svelte`, `rust/src/mcp.rs` | Experimental local MCP server. Off unless turned on. 127.0.0.1 only. Read-only. |
 | `src/dates.ts` | Plain local days ("2026-11-27"), clock times, weeks. |
 | `src/look/tokens.css` | The Fuwa look as CSS variables: the four built-in themes (White Bouquet, Carnation Shadow, Night Bouquet, Everscape Dusk) and the two font stacks. Taken from Fuwa Focus 0.5.0. |
 | `src/look/base.css` | Body text, headings, focus ring and reduced motion, the same in every app. |
@@ -58,6 +59,22 @@ Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa app
 | Cards | `app.fuwacards` | http://localhost:1470 | 47325 | 47326 |
 
 `SYNC_FORMAT` stays in that same `lib.rs`. Core does not define it. Pick the next free pair for a new app and add it to this table.
+
+## Updating a PC from a phone
+
+When a paired phone is on a newer version, the PC's update card says so. If the phone has saved that version's
+Windows installer, Update copies it over Wi-Fi. The copy is kept only when `SHA256SUMS.txt` matches the file
+and a minisign signature of that sums file checks out. The installer is not opened until the person taps
+Update, and it is not run silently. Download release is separate: it fetches that one version from
+`https://github.com/Novuchuu/<repo>/releases/` and checks it the same way. Each app sets the public key with
+`fuwa_core::release::set_pubkey` (an Ed25519 minisign key, `minisign -G -E`). The private key is not in this
+repo. The commands each app adds are in the pull request for 0.5.0.
+
+## Experimental MCP
+
+Desktop only, and off until Settings → Experimental is turned on. The server binds to 127.0.0.1, requires the
+per-install token, and exposes the read-only tools the person checked. `ui/McpSettings.svelte` is the section
+an app drops into its settings. `fuwa_core::mcp::start()` is what makes it listen while the app is open.
 
 ## Checks
 

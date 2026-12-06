@@ -22,6 +22,10 @@ import {
   onSyncEvent,
   syncMe,
   syncGetUpdate,
+  syncGetPcUpdate,
+  fetchOfficialRelease,
+  cacheOfficialRelease,
+  launchInstaller,
   installUpdate,
   pcTrayStatus,
   type SyncPeer
@@ -64,7 +68,7 @@ export interface SyncState {
 }
 
 /* Version checks live in versions.ts (plain functions, easy to test); sync code and screens import them from here too. */
-export { newerVersion, versionState, newestElsewhere, olderElsewhere, type Newest } from './versions';
+export { newerVersion, versionState, newestElsewhere, olderElsewhere, phoneUpdate, type Newest } from './versions';
 import { versionState } from './versions';
 
 export function createSync<D>(a: SyncAdapter<D>) {
@@ -270,7 +274,66 @@ export function createSync<D>(a: SyncAdapter<D>) {
     }
   }
 
-  return { appName: a.appName, sync, setAuto, refreshPeers, syncWith, autoSyncNow, startAutoSync, startSyncHost, answerPair, updateFromPc, versionState: (p: SyncPeer) => versionState(p, sync.me) };
+  /** PC: copy a checked installer from a paired phone over Wi-Fi, then open it. */
+  async function updateFromPhone(id: string): Promise<void> {
+    if (sync.update?.step === 'copying') return;
+    sync.update = { id, got: 0, total: 0, step: 'copying', msg: '' };
+    try {
+      const path = await syncGetPcUpdate(id, (got, total) => {
+        if (sync.update) Object.assign(sync.update, { got, total });
+      });
+      await launchInstaller(path);
+      sync.update = null;
+    } catch (e) {
+      sync.update = { id, got: 0, total: 0, step: 'error', msg: (e as Error).message };
+    }
+  }
+
+  /**
+   * PC, and only after the person asks: download that version from GitHub Releases, check the
+   * signature, then open the installer.
+   */
+  async function downloadRelease(version: string): Promise<void> {
+    if (sync.update?.step === 'copying') return;
+    sync.update = { id: 'release', got: 0, total: 0, step: 'copying', msg: 'Downloading the official release…' };
+    try {
+      const path = await fetchOfficialRelease(version);
+      await launchInstaller(path);
+      sync.update = null;
+    } catch (e) {
+      sync.update = { id: 'release', got: 0, total: 0, step: 'error', msg: (e as Error).message };
+    }
+  }
+
+  /** Phone: keep this version's Windows installer, so a paired PC can update over Wi-Fi later. */
+  async function saveInstallerForPc(): Promise<void> {
+    if (sync.update?.step === 'copying') return;
+    sync.update = { id: 'cache', got: 0, total: 0, step: 'copying', msg: 'Downloading the official release…' };
+    try {
+      await cacheOfficialRelease();
+      sync.update = null;
+      sync.msg = 'Saved. Your computer can update from this phone over Wi-Fi.';
+    } catch (e) {
+      sync.update = { id: 'cache', got: 0, total: 0, step: 'error', msg: (e as Error).message };
+    }
+  }
+
+  return {
+    appName: a.appName,
+    sync,
+    setAuto,
+    refreshPeers,
+    syncWith,
+    autoSyncNow,
+    startAutoSync,
+    startSyncHost,
+    answerPair,
+    updateFromPc,
+    updateFromPhone,
+    downloadRelease,
+    saveInstallerForPc,
+    versionState: (p: SyncPeer) => versionState(p, sync.me)
+  };
 }
 
 export type Sync = ReturnType<typeof createSync>;

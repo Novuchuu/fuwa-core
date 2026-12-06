@@ -6,6 +6,7 @@
  * `fuwa-core` crate (rust/ in this repo): load_state/save_state, save_backup, sync_*.
  */
 import { invoke } from '@tauri-apps/api/core';
+import type { McpLogEntry, McpPatch, McpStatus } from './mcp';
 import { cancel, isPermissionGranted, requestPermission, Schedule, sendNotification } from '@tauri-apps/plugin-notification';
 import { notificationFeedback, selectionFeedback } from '@tauri-apps/plugin-haptics';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -241,6 +242,8 @@ export interface SyncPeer {
   best_by?: string;
   /** 'phone' or 'pc' ('' when it hasn't said). */
   kind?: string;
+  /** It has a checked Windows installer for its own version ("Update from your phone"). */
+  setup?: boolean;
   /** The device that introduced it ('' when it was paired here with a code). */
   via?: string;
 }
@@ -270,7 +273,8 @@ export async function syncPeers(): Promise<SyncPeer[]> {
       best_v: okVersion(p.best_v),
       best_by: String(p.best_by ?? '').slice(0, 40),
       kind: p.kind === 'phone' || p.kind === 'pc' ? p.kind : '',
-      via: String(p.via ?? '').slice(0, 40)
+      via: String(p.via ?? '').slice(0, 40),
+      setup: p.setup === true
     }));
   } catch {
     return [];
@@ -449,5 +453,90 @@ export async function updateStart(): Promise<boolean> {
     return !!(await invoke<boolean>('update_start'));
   } catch {
     return false;
+  }
+}
+
+/* ---------- a newer PC, from a paired phone or from GitHub Releases ---------- */
+
+/**
+ * PC: copy the Windows installer a paired phone saved, over Wi-Fi. The Rust side checks the signature
+ * and SHA256SUMS before it returns the path. Does not open the installer.
+ */
+export async function syncGetPcUpdate(id: string, progress: (got: number, total: number) => void): Promise<string> {
+  const { listen } = await import('@tauri-apps/api/event');
+  const stop = await listen<{ got: number; total: number }>('fuwa-sync-pc-update', (e) => progress(Number(e.payload.got) || 0, Number(e.payload.total) || 0));
+  try {
+    return await invoke<string>('sync_get_pc_update', { id });
+  } catch (e) {
+    throw msg(e, "This app doesn't have the update-from-phone command yet.");
+  } finally {
+    stop();
+  }
+}
+
+/** Opt-in: download one official release from GitHub Releases, check it, and return where it was saved. */
+export async function fetchOfficialRelease(version: string): Promise<string> {
+  try {
+    return await invoke<string>('update_fetch_release', { version });
+  } catch (e) {
+    throw msg(e, "Couldn't download the official release.");
+  }
+}
+
+/** Phone: download this version's Windows installer from GitHub Releases and keep it for a paired PC. */
+export async function cacheOfficialRelease(): Promise<void> {
+  try {
+    await invoke('update_cache_release');
+  } catch (e) {
+    throw msg(e, "Couldn't save the installer.");
+  }
+}
+
+/** Open a Windows installer this app already checked. Refuses any other file. */
+export async function launchInstaller(path: string): Promise<void> {
+  try {
+    await invoke('update_launch', { path });
+  } catch (e) {
+    throw msg(e, "The installer didn't open.");
+  }
+}
+
+/* ---------- experimental local MCP (desktop, off unless turned on) ---------- */
+
+export type { McpLogEntry, McpPatch, McpStatus };
+
+export async function mcpStatus(): Promise<McpStatus | null> {
+  if (!onDesktopApp()) return null;
+  try {
+    return await invoke<McpStatus>('mcp_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function mcpSet(patch: McpPatch): Promise<McpStatus | null> {
+  if (!onDesktopApp()) return null;
+  try {
+    return await invoke<McpStatus>('mcp_set', { patch });
+  } catch {
+    return null;
+  }
+}
+
+export async function mcpDisable(): Promise<McpStatus | null> {
+  if (!onDesktopApp()) return null;
+  try {
+    return await invoke<McpStatus>('mcp_disable');
+  } catch {
+    return null;
+  }
+}
+
+export async function mcpLog(): Promise<McpLogEntry[]> {
+  if (!onDesktopApp()) return [];
+  try {
+    return await invoke<McpLogEntry[]>('mcp_log');
+  } catch {
+    return [];
   }
 }

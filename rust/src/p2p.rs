@@ -158,6 +158,9 @@ pub struct Peer {
     /// Phone only: the PC has the phone app for its own version and can send it ("Update from the PC").
     #[serde(default)]
     pub apk: bool,
+    /// This device has a checked Windows installer for its own version, to hand to an older paired PC.
+    #[serde(default)]
+    pub setup: bool,
     /// How far its clock was ahead of this one's at the last sync, in seconds (negative: behind). Days are local,
     /// so a clock that is off can put sessions on the wrong day; the app warns past a few minutes.
     #[serde(default)]
@@ -455,13 +458,18 @@ fn their_best(h: &Value) -> (String, String) {
     }
 }
 
-fn note_version(dir: &Path, id: &str, version: &str, format: u64, apk: bool, skew: i64, best: (String, String)) {
+fn their_setup(h: &Value) -> bool {
+    h.get("setup").and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn note_version(dir: &Path, id: &str, version: &str, format: u64, apk: bool, setup: bool, skew: i64, best: (String, String)) {
     let mut list = peers(dir);
     if let Some(p) = list.iter_mut().find(|p| p.id == id) {
-        if p.version != version || p.format != format || p.apk != apk || p.skew != skew || p.best_v != best.0 || p.best_by != best.1 {
+        if p.version != version || p.format != format || p.apk != apk || p.setup != setup || p.skew != skew || p.best_v != best.0 || p.best_by != best.1 {
             p.version = version.to_string();
             p.format = format;
             p.apk = apk;
+            p.setup = setup;
             p.skew = skew;
             p.best_v = best.0;
             p.best_by = best.1;
@@ -954,7 +962,7 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
             take_introductions(&st.dir, &keys.id(), &id, &name, &h);
             Ok(())
         }
-        b"SYNC" | b"UPDT" => {
+        b"SYNC" | b"UPDT" | b"PCUP" => {
             let mut c = handshake(s, keys, None, false)?;
             let id = device_id(&c.remote);
             let known = peers(&st.dir).into_iter().find(|p| p.id == id && unhex(&p.key).as_deref() == Some(&c.remote[..]));
@@ -963,7 +971,10 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
                 return Err("unknown device".into());
             }
             if mode.as_slice() == b"UPDT" {
-                return send_update(ui, &mut c);
+                return send_update(&st.dir, ui, &mut c);
+            }
+            if mode.as_slice() == b"PCUP" {
+                return send_pc_setup(&st.dir, &mut c);
             }
             let result = host_sync(st, ui, &mut c, &id, &keys.id(), &known.map(|p| p.name).unwrap_or_default());
             ui.done(&id, result.is_ok(), result.as_ref().map_or(0, |r| r.0));
@@ -992,18 +1003,19 @@ fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, th
     let their_listen = their_port(&h);
     note_kind(&st.dir, id, &their_kind(&h));
     let (version, format) = their_version(&h);
-    note_version(&st.dir, id, &version, format, false, their_skew(&h), their_best(&h));
+    note_version(&st.dir, id, &version, format, false, their_setup(&h), their_skew(&h), their_best(&h));
     let apk = ui.phone_app().is_some();
+    let setup = crate::release::has_setup(&st.dir);
     if format != crate::app().format {
         // Different data formats: nothing is exchanged. Each side shows who needs to update.
-        c.send(&add(json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "now": now_ms(), "best": best_known(&st.dir)})), &[])?;
+        c.send(&add(json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir)})), &[])?;
         return Err("different version".into());
     }
     let Some(data) = ui.begin(id) else {
         c.send(&json!({"t": "busy"}), &[])?;
         return Err("busy".into());
     };
-    c.send(&add(json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND})), data.as_bytes())?;
+    c.send(&add(json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND})), data.as_bytes())?;
     let (h, merged) = c.recv()?;
     match h.get("t").and_then(Value::as_str) {
         Some("merged") => {}
@@ -1031,14 +1043,50 @@ fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, th
 }
 
 /// "Update from the PC": send the phone app in pieces. Android itself checks it's signed like the installed one.
-fn send_update(ui: &dyn Host, c: &mut Chan) -> Res<()> {
-    let Some(bytes) = ui.phone_app().and_then(|p| std::fs::read(p).ok()).filter(|b| !b.is_empty() && b.len() as u64 <= MAX_UPDATE) else {
+/// A checked release APK is used when this PC doesn't have the project copy.
+fn send_update(dir: &Path, ui: &dyn Host, c: &mut Chan) -> Res<()> {
+    let from_project = ui.phone_app().and_then(|p| std::fs::read(p).ok());
+    let from_release = crate::release::cached_apk(dir).and_then(|p| std::fs::read(p).ok());
+    let Some(bytes) = from_project.or(from_release).filter(|b| !b.is_empty() && b.len() as u64 <= MAX_UPDATE) else {
         c.send(&json!({"t": "error", "msg": "This PC doesn't have the phone app to share."}), &[])?;
         return Err("no update".into());
     };
     c.send(&json!({"t": "update", "v": crate::app().version, "size": bytes.len()}), &[])?;
     for piece in bytes.chunks(1 << 20) {
         c.send(&json!({"t": "part"}), piece)?;
+    }
+    c.send(&json!({"t": "end"}), &[])?;
+    Ok(())
+}
+
+/// The listening device (the updated phone) sends the checked Windows installer it saved.
+fn send_pc_setup(dir: &Path, c: &mut Chan) -> Res<()> {
+    let (h, _) = c.recv()?;
+    if h.get("t").and_then(Value::as_str) != Some("want") {
+        c.send(&json!({"t": "error", "msg": "That wasn't a request for the installer."}), &[])?;
+        return Err("bad request".into());
+    }
+    let mine = h.get("mine").and_then(Value::as_str).unwrap_or("");
+    let offer = match crate::release::load_for_send(dir, mine) {
+        Ok(o) => o,
+        Err(e) => {
+            let msg: String = e.chars().take(160).collect();
+            c.send(&json!({"t": "error", "msg": msg}), &[])?;
+            return Err(e);
+        }
+    };
+    c.send(&json!({"t": "setup", "v": offer.version, "name": offer.name, "size": offer.size}), &[])?;
+    // The sums and signature travel beside the file, so a huge installer can't push them out of the header.
+    c.send(&json!({"t": "sums"}), offer.sums.as_bytes())?;
+    c.send(&json!({"t": "sig"}), offer.sig.as_bytes())?;
+    let mut file = std::fs::File::open(&offer.path).map_err(err)?;
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        c.send(&json!({"t": "part"}), &buf[..n])?;
     }
     c.send(&json!({"t": "end"}), &[])?;
     Ok(())
@@ -1183,7 +1231,7 @@ fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan
 
 pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let (peer, mut c, host) = reach(dir, keys, peer_id, b"SYNC")?;
-    c.send(&with_intros(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND})), &[])?;
+    c.send(&with_intros(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND})), &[])?;
     // The PC saves first, which can take a moment.
     let (h, data) = match c.recv() {
         Ok(r) => r,
@@ -1194,7 +1242,7 @@ pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
         take_introductions(dir, &keys.id(), &peer.id, &peer.name, &h);
         let (version, format) = their_version(&h);
         let apk = h.get("apk").and_then(Value::as_bool).unwrap_or(false);
-        note_version(dir, &peer.id, &version, format, apk, their_skew(&h), their_best(&h));
+        note_version(dir, &peer.id, &version, format, apk, their_setup(&h), their_skew(&h), their_best(&h));
         if format != crate::app().format {
             if t == Some("data") {
                 let _ = c.send(&json!({"t": "cancel"}), &[]);
@@ -1300,6 +1348,69 @@ pub fn get_update(dir: &Path, keys: &Keys, peer_id: &str, out: &Path, progress: 
     }
     std::fs::rename(&tmp, out).map_err(err)?;
     Ok(version)
+}
+
+/// Copy the Windows installer a paired device saved, check the signature and the checksum, and put it
+/// in this device's sync folder. Does not open it. Only a device whose key is already saved can be asked,
+/// and the installer has to be newer than this app.
+pub fn get_setup(dir: &Path, keys: &Keys, peer_id: &str, progress: impl Fn(u64, u64)) -> Res<PathBuf> {
+    pull_setup(dir, keys, peer_id, crate::app().version, progress)
+}
+
+pub(crate) fn pull_setup(dir: &Path, keys: &Keys, peer_id: &str, mine: &str, progress: impl Fn(u64, u64)) -> Res<PathBuf> {
+    let (_, mut c, _) = reach(dir, keys, peer_id, b"PCUP")?;
+    c.send(&json!({"t": "want", "mine": mine}), &[])?;
+    let (h, _) = c.expect("setup")?;
+    let version = h.get("v").and_then(Value::as_str).unwrap_or("").to_string();
+    let name = h.get("name").and_then(Value::as_str).unwrap_or("");
+    let total = h.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let expect = crate::release::setup_name(crate::app().slug, &version);
+    if name != expect || total == 0 || total > MAX_UPDATE {
+        return Err("The update from the other device isn't right.".into());
+    }
+    let (_h, sums_b) = c.expect("sums")?;
+    let (_h, sig_b) = c.expect("sig")?;
+    if sums_b.len() > 16 * 1024 || sig_b.len() > 8 * 1024 {
+        return Err("The update from the other device isn't right.".into());
+    }
+    let sums = String::from_utf8(sums_b).map_err(|_| "The checksum from the other device isn't text.".to_string())?;
+    let sig = String::from_utf8(sig_b).map_err(|_| "The signature from the other device isn't text.".to_string())?;
+    let tmp_dir = dir.join("releases").join("incoming");
+    std::fs::create_dir_all(&tmp_dir).map_err(err)?;
+    let tmp = tmp_dir.join(format!("{expect}.part"));
+    let mut f = std::fs::File::create(&tmp).map_err(err)?;
+    let mut got = 0u64;
+    progress(0, total);
+    loop {
+        let (h, body) = c.recv()?;
+        match h.get("t").and_then(Value::as_str) {
+            Some("part") => {
+                got += body.len() as u64;
+                if got > total {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err("The update from the other device isn't right.".into());
+                }
+                std::io::Write::write_all(&mut f, &body).map_err(err)?;
+                progress(got, total);
+            }
+            Some("end") => break,
+            _ => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(reply_error(&h));
+            }
+        }
+    }
+    drop(f);
+    if got != total {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("The update stopped part-way. Try again.".into());
+    }
+    let rule = if mine == crate::app().version {
+        crate::release::VersionRule::NewerThanThisApp
+    } else {
+        crate::release::VersionRule::Baseline(mine.to_string())
+    };
+    crate::release::accept_installer(dir, &version, &sums, &sig, &tmp, rule)
 }
 
 /* ---------- small helpers ---------- */
@@ -1590,6 +1701,52 @@ mod tests {
         p.id = p.id.clone();
         remember(&stranger.join("sync"), p).unwrap();
         assert!(get_update(&stranger.join("sync"), &sk, &id, &stranger.join("x.apk"), |_, _| {}).is_err());
+        st.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_paired_device_can_hand_over_a_signed_windows_installer() {
+        let _g = crate::release::lock();
+        crate::release::clear_pubkey();
+        let (st, _pc, _pcdir, phone, phone_keys, id) = paired("pcup");
+        let err = get_setup(&phone.join("sync"), &phone_keys, &id, |_, _| {}).unwrap_err();
+        assert!(err.contains("newer") || err.contains("signature") || err.contains("installer") || err.contains("key") || err.contains("missing"), "{err}");
+
+        let version = crate::app().version;
+        let exe = b"MZ-signed-setup";
+        let name = crate::release::setup_name(crate::app().slug, version);
+        let hash = {
+            use sha2::Digest;
+            let mut s = String::new();
+            for b in Sha256::digest(exe) {
+                s.push_str(&format!("{b:02x}"));
+            }
+            s
+        };
+        let sums = format!("{hash}  {name}\n");
+        let (pub_text, sig) = crate::release::test_signature(&sums);
+        crate::release::set_pubkey(&pub_text).unwrap();
+        let incoming = st.dir.join("in.part");
+        std::fs::write(&incoming, exe).unwrap();
+        crate::release::accept_installer(&st.dir, version, &sums, &sig, &incoming, crate::release::VersionRule::ThisAppVersion).unwrap();
+        assert!(crate::release::has_setup(&st.dir));
+
+        // Same version as this build: the PC is not behind, so nothing is installed.
+        let same = get_setup(&phone.join("sync"), &phone_keys, &id, |_, _| {}).unwrap_err();
+        assert!(same.contains("newer"), "{same}");
+
+        let saved = pull_setup(&phone.join("sync"), &phone_keys, &id, "0.0.1", |_, _| {}).unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), exe);
+
+        let stranger = tmp("pcup-stranger");
+        let sk = keys(&stranger).unwrap();
+        let p = peers(&phone.join("sync"))[0].clone();
+        remember(&stranger.join("sync"), p).unwrap();
+        assert!(pull_setup(&stranger.join("sync"), &sk, &id, "0.0.1", |_, _| {}).is_err());
+
+        std::fs::write(st.dir.join("releases").join(version).join(&name), b"tampered").unwrap();
+        assert!(pull_setup(&phone.join("sync"), &phone_keys, &id, "0.0.1", |_, _| {}).is_err());
+        crate::release::clear_pubkey();
         st.stop.store(true, Ordering::Relaxed);
     }
 

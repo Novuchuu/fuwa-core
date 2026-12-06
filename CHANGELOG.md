@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+
+## 0.5.0 (6 December 2026)
+- Experimental local MCP server, off unless turned on in settings. It listens on 127.0.0.1 only (never
+  `0.0.0.0`), asks for a random per-install token, and has read-only tools for Plan, Cards, Focus and Note.
+  The person picks which apps and tools are on. Every call is kept in a local log, and one switch turns it
+  off. Nothing is sent to a Fuwa server. Desktop only. `ui/McpSettings.svelte`.
+- A PC can update from a paired phone over the same Wi-Fi sync, with no internet, when the phone has saved
+  the Windows installer. Otherwise the person can opt in to download that one release from GitHub Releases.
+  The file is kept only after a minisign signature of `SHA256SUMS.txt` checks out and the installer matches
+  that checksum. It is not opened until they ask, and it is not run silently. An updated PC can also hand a
+  checked release APK back to a phone.
 - Android: `padForSystemBars()` pads the page by the status bar, the display cutout, the gesture bar and the keyboard.
   targetSdk 37 cannot leave edge-to-edge, and `env(safe-area-inset-*)` is 0 on WebView before 144. Each app calls it
   from `MainActivity`. The bars keep that app's own page colour.
@@ -9,7 +20,7 @@
 - Sync keeps a change made while a sync is under way. Before, an edit made in the second or so between sending
   this device's data and putting the combined result in place was overwritten by that result (on both the device
   that starts a sync and the one that answers). Now it is merged on top and goes over at the next sync.
-- The Rust crate version is 0.4.0, the same as the npm package.
+- The Rust crate version is 0.5.0, the same as the npm package.
 - `AppInfo` lists the ports (Focus 47321/47322, Plan 47323/47324, Cards 47325/47326, Note 47331/47332). `SYNC_FORMAT` stays in each app's `lib.rs`.
 
 ## 0.4.0 (27 November 2026)

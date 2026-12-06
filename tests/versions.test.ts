@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { newerVersion, newestElsewhere, olderElsewhere } from '../src/versions';
+import { newerVersion, newestElsewhere, olderElsewhere, phoneUpdate } from '../src/versions';
 import type { SyncPeer } from '../src/native';
 
 const peer = (name: string, version: string, more: Partial<SyncPeer> = {}): SyncPeer => ({ id: name, name, last: 0, version, format: 1, apk: false, ...more });
@@ -25,6 +25,15 @@ describe('versions', () => {
   it('says nothing when every device is the same or older, or before this one knows its version', () => {
     expect(newestElsewhere([peer('Pixel', '0.2.0'), peer('Old', '0.1.0')], me)).toBeNull();
     expect(newestElsewhere([peer('Pixel', '0.3.0')], { version: '', format: 1 })).toBeNull();
+  });
+
+  it('names a paired phone that is ahead, and prefers one that saved the installer', () => {
+    const plain = peer('Pixel', '0.4.0', { kind: 'phone' });
+    const ready = peer('Tablet', '0.4.0', { kind: 'phone', setup: true });
+    const desk = peer('Desk', '0.9.0', { kind: 'pc', setup: true });
+    expect(phoneUpdate([plain, desk], me)?.name).toBe('Pixel');
+    expect(phoneUpdate([plain, ready], me)?.name).toBe('Tablet');
+    expect(phoneUpdate([desk], me)).toBeNull();
   });
 
   it('picks the oldest device that is behind', () => {
