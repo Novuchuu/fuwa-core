@@ -345,9 +345,9 @@ export async function syncPair(how: { link: string } | { code: string }): Promis
 }
 
 /** Start a sync. Returns the other device's data and, when both still have it, what they last agreed on. */
-export async function syncOpen(id: string): Promise<{ data: string; base: string | null }> {
+export async function syncOpen(id: string): Promise<{ data: string; base: string | null; delta?: boolean; compat?: boolean }> {
   try {
-    return await invoke<{ data: string; base: string | null }>('sync_open', { id });
+    return await invoke<{ data: string; base: string | null; delta?: boolean; compat?: boolean }>('sync_open', { id });
   } catch (e) {
     throw msg(e, "Couldn't sync.");
   }

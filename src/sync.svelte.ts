@@ -42,6 +42,7 @@ import {
   withoutFingerprint,
   type SyncNote
 } from './syncCheck';
+import { buildDelta, canonicalJson, retainUnknown, sha256Text } from './delta';
 
 export interface SyncAdapter<D> {
   /** The app's name, for messages ("Allow Fuwa Plan to install updates…"). */
@@ -218,7 +219,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
     sync.busy = id;
     try {
       if (!(await a.saveNow())) throw new Error("This device couldn't save, so it didn't sync.");
-      let got: { data: string; base: string | null };
+      let got: { data: string; base: string | null; delta?: boolean; compat?: boolean };
       try {
         got = await syncOpen(id);
       } catch (e) {
@@ -231,20 +232,30 @@ export function createSync<D>(a: SyncAdapter<D>) {
       }
       const mine = withoutFingerprint(a.synced());
       let merged: D;
+      let base: D | null = null;
       try {
-        let base: D | null = null;
         try {
-          base = got.base ? withoutFingerprint(a.clean(got.base)) : null;
+          base = got.base ? retainUnknown(withoutFingerprint(a.clean(got.base)), JSON.parse(got.base)) : null;
         } catch {
           base = null;
         }
-        merged = a.merge(base, mine, withoutFingerprint(a.clean(got.data)));
+        const rawTheirs = JSON.parse(got.data) as unknown;
+        merged = a.merge(base, mine, retainUnknown(withoutFingerprint(a.clean(JSON.stringify(withoutFingerprint(rawTheirs)))), rawTheirs));
       } catch {
         syncCancel();
         throw new Error("The other device's data couldn't be read.");
       }
       const wire = await withFingerprint(merged);
-      await syncSend(wire.text);
+      /* A peer that understands deltas gets only the rows that changed since the shared base.
+         Anyone else still gets the whole document, exactly as before. */
+      let text = wire.text;
+      let finishText = wire.text;
+      if (got.delta && got.base && base) {
+        const delta = buildDelta(base, merged, await sha256Text(got.base), wire.fp);
+        text = JSON.stringify(delta);
+        finishText = canonicalJson({ ...(merged as object), _fp: wire.fp });
+      }
+      await syncSend(text);
       /* Anything changed here while the other device was answering (an item ticked off a moment ago) is kept:
          it goes on top of the result, and travels at the next sync like any other change. */
       const now = withoutFingerprint(a.synced());
@@ -255,7 +266,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
       else noteMatch(id);
       noteCame(id, mine, applied);
       if (!(await a.saveNow())) throw new Error("Synced, but this device couldn't save. Free up some space.");
-      await syncFinish(wire.text, []);
+      await syncFinish(finishText, []);
       sync.msg = '';
       return 'done';
     } finally {
@@ -337,7 +348,8 @@ export function createSync<D>(a: SyncAdapter<D>) {
           const raw = JSON.parse(p.data) as unknown;
           const claimed = claimedFingerprint(raw);
           const before = withoutFingerprint(a.synced());
-          const after = withoutFingerprint(a.clean(JSON.stringify(withoutFingerprint(raw))));
+          const body = withoutFingerprint(raw);
+          const after = retainUnknown(withoutFingerprint(a.clean(JSON.stringify(body))), body);
           const retry = !!claimed && (await fingerprint(after)) !== claimed;
           /* Changes made here since this device sent its data are kept on top of the result. */
           const applied = sent && !same(before, sent) ? a.merge(sent, before, after) : after;

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.8.0 (6 December 2026)
+- A peer that understands deltas receives only the rows that changed since the shared base. A device that does
+  not still gets the whole document. Expanding a delta is the same document as sending it all.
+- Pictures and sounds are skipped when the other device already has the same hash, including under another name.
+  A transfer that is cut off is kept and continued next time, and one bad file does not throw away the rest of the sync.
+- Two devices that both say they can (`compat`) still sync when their save formats differ. Fields a cleaner
+  dropped are put back. A device that does not say so still refuses a different format, as before.
+- Reconnecting tries the last address for a fraction of a second before asking the network where the device is.
+
 ## 0.7.0 (6 December 2026)
 - After a sync, both devices compare a fingerprint of the merged data. It travels only inside the encrypted sync,
   and it is not kept in the saved document. When the two sides do not match, this device syncs once more and

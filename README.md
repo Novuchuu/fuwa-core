@@ -5,7 +5,7 @@ app at once. Fuwa Plan, Fuwa Focus and Fuwa Note are built on it.
 
 | Part | What it is |
 | --- | --- |
-| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. 22 tests. |
+| `rust/` (crate `fuwa-core`) | Native code without Tauri: `state` (the data file, never half-written), `backup` (one file a day, 14 kept), `mine` (people's own files), `p2p` (pairing and Wi-Fi sync: Noise + SPAKE2, no server; paired devices introduce each other, and forgetting one spreads). A remembered address is tried first. Pictures and sounds are content-addressed and can resume. Each app calls `fuwa_core::configure(AppInfo { … })` once with its name, version, data format and its own ports. |
 | `src/native.ts` | The page's side of the native calls (notifications, data file, backups, buzz, clipboard, sync). Does nothing in a plain browser. |
 | `src/saver.svelte.ts` | Saving in batches (`save()`, `saveNow()`), to the data file in the app or localStorage in a browser. |
 | `src/merge.ts` | Three-way merge for sync: lists matched by id, fields compared one by one. A row that only has `mod` still lets the newer time win, so saved data stays as it is. A row stamped with `touch` uses a per-device version, so a wrong clock cannot pick the winner, and `bury` leaves a tombstone so a delete does not come back. |
