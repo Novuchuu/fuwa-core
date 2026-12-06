@@ -57,6 +57,19 @@ export function newestElsewhere(peers: SyncPeer[], me: { version: string; format
   return b;
 }
 
+/**
+ * A paired phone (or a device that hasn't said it's a PC) with a newer version of this app.
+ * Prefers one that already has the Windows installer saved. Null when nothing paired is ahead.
+ */
+export function phoneUpdate(peers: SyncPeer[], me: { version: string }): SyncPeer | null {
+  if (!me.version) return null;
+  const phones = peers.filter((p) => p.kind !== 'pc' && p.version && newerVersion(p.version, me.version));
+  phones.sort((a, b) => (newerVersion(a.version, b.version) ? -1 : 1));
+  const newest = phones[0];
+  if (!newest) return null;
+  return phones.find((p) => p.version === newest.version && p.setup) ?? newest;
+}
+
 /** The paired device with the oldest version of this app, when it's older than this one, or null. */
 export function olderElsewhere(peers: SyncPeer[], me: { version: string }): SyncPeer | null {
   if (!me.version) return null;

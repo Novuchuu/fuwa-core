@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { onDesktopApp, syncForget, syncOffer, syncOfferCancel, syncPair, openCamera, type PairOffer } from '../native';
   import type { Sync } from '../sync.svelte';
+  import { newerVersion, phoneUpdate } from '../versions';
 
   /*
    * Settings → Sync, the same in every Fuwa app. Paired devices with Sync now (phone) or when they last synced
@@ -11,6 +12,9 @@
   let { s, appName, what = '' }: { s: Sync; appName: string; what?: string } = $props();
   const sync = $derived(s.sync);
   const pc = onDesktopApp();
+  const phoneUp = $derived(pc ? phoneUpdate(sync.peers, sync.me) : null);
+  const olderPc = $derived(!pc ? sync.peers.find((p) => p.kind === 'pc' && p.version && newerVersion(sync.me.version, p.version)) : undefined);
+  const olderPhone = $derived(pc ? sync.peers.find((p) => p.kind !== 'pc' && p.version && newerVersion(sync.me.version, p.version)) : undefined);
   let msg = $state('');
   let forgetting = $state('');
 
@@ -128,6 +132,30 @@
       <button class="btn" type="button" onclick={stopPairing}>Cancel</button>
     </div>
   {:else}
+    {#if phoneUp}
+      {@const u = sync.update?.id === phoneUp.id || sync.update?.id === 'release' ? sync.update : null}
+      <div class="card ahead">
+        <b>{phoneUp.setup ? 'Update available from your phone' : `${phoneUp.name} has a newer version ${phoneUp.version}`}</b>
+        <p class="sub">{phoneUp.setup ? `It comes from ${phoneUp.name} over Wi-Fi. Nothing is downloaded from the internet.` : 'Download the official release from GitHub, check its signature, then open the installer.'}</p>
+        {#if u?.step === 'copying'}
+          <p class="sub">{u.msg || 'Getting it…'}{u.total ? ` · ${mb(u.got)} of ${mb(u.total)} MB` : ''}</p>
+        {:else if phoneUp.setup}
+          <button class="btn dark" type="button" disabled={!!sync.busy} onclick={() => s.updateFromPhone(phoneUp.id)}>Update</button>
+        {:else}
+          <button class="btn dark" type="button" disabled={!!sync.busy} onclick={() => s.downloadRelease(phoneUp.version)}>Download release</button>
+        {/if}
+        {#if u?.step === 'error' && u.msg}<p class="sub msg" aria-live="polite">{u.msg}</p>{/if}
+      </div>
+    {/if}
+    {#if olderPhone}
+      {@const u = sync.update?.id === 'cache' ? sync.update : null}
+      <div class="card ahead">
+        <b>{olderPhone.name} has an older version</b>
+        <p class="sub">Download this version's Android app from GitHub Releases, so {olderPhone.name} can update over Wi-Fi. The file is checked before it is kept.</p>
+        <button class="btn dark" type="button" disabled={u?.step === 'copying'} onclick={() => s.saveInstallerForPc()}>{u?.step === 'copying' ? 'Downloading…' : 'Download the phone app'}</button>
+        {#if u?.msg}<p class="sub msg" aria-live="polite">{u.msg}</p>{/if}
+      </div>
+    {/if}
     {#each ahead as p (p.id)}
       {@const must = s.versionState(p) === 'update-me'}
       {@const u = sync.update?.id === p.id ? sync.update : null}
@@ -172,6 +200,15 @@
 
     {#if !pc}
       <label class="card toggle"><span><b>Sync on this Wi-Fi</b><small>When you open the app, and every few minutes</small></span><input type="checkbox" checked={sync.auto} onchange={(e) => s.setAuto(e.currentTarget.checked)} /></label>
+      {#if olderPc}
+        {@const u = sync.update?.id === 'cache' ? sync.update : null}
+        <div class="card ahead">
+          <b>Save the PC installer</b>
+          <p class="sub">Downloads the official Windows installer for this version from GitHub Releases onto this phone, so {olderPc.name} can update over Wi-Fi.</p>
+          <button class="btn dark" type="button" disabled={u?.step === 'copying'} onclick={() => s.saveInstallerForPc()}>{u?.step === 'copying' ? 'Downloading…' : 'Download the installer'}</button>
+          {#if u?.msg}<p class="sub msg" aria-live="polite">{u.msg}</p>{/if}
+        </div>
+      {/if}
     {/if}
 
     <h3>PAIR A NEW DEVICE</h3>

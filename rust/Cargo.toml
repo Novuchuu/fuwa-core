@@ -1,6 +1,6 @@
 [package]
 name = "fuwa-core"
-version = "0.4.0"
+version = "0.5.0"
 description = "Shared native code for the Fuwa apps: saving, backups, files, and Wi-Fi sync"
 edition = "2024"
 publish = false
@@ -9,12 +9,18 @@ publish = false
 name = "fuwa_core"
 
 [dependencies]
+base64 = "0.22"
+blake2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 snow = "0.10"
 spake2 = "0.4"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-sha2 = "0.10"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+url = "2"
 getrandom = "0.2"
 
 [target.'cfg(unix)'.dependencies]

@@ -2,16 +2,18 @@
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
   import { onPhone, onDesktopApp, updateInfo, updateStart, type UpdateInfo } from '../native';
-  import { newestElsewhere, olderElsewhere, type Sync } from '../sync.svelte';
+  import { newestElsewhere, olderElsewhere, phoneUpdate, type Sync } from '../sync.svelte';
 
   /*
    * The small "has a newer version" card under the top bar, the same in every Fuwa app (it started in Fuwa Focus).
    * One card at a time, the most useful first:
-   *   1. A paired device has a newer version: Update (phone: straight from a paired PC; PC: rebuild from its
+   *   1. A paired phone is ahead of this PC: Update (the installer comes over Wi-Fi when the phone saved it)
+   *      or Download release (GitHub Releases, only if you ask). Later.
+   *   2. A paired device has a newer version: Update (phone: straight from a paired PC; PC: rebuild from its
    *      project folder) and Later. Later waits for an even newer version, or, when the two can't sync until
    *      this device updates, until the app next opens.
-   *   2. This PC's project folder has newer code than the installed app: Update and Later.
-   *   3. A paired device has an older version: OK (it comes back for a different device or version).
+   *   3. This PC's project folder has newer code than the installed app: Update and Later.
+   *   4. A paired device has an older version: OK (it comes back for a different device or version).
    * `seen` is what this device already answered ("Later" and "OK"); save it with the device's own data, never
    * the synced data, and hand back the new value in `onseen`. `save` runs before the PC updater closes the app.
    */
@@ -32,6 +34,8 @@
   const sync = $derived(s.sync);
   const offer = $derived(newestElsewhere(sync.peers, sync.me));
   const older = $derived(olderElsewhere(sync.peers, sync.me));
+  /* A paired phone that is actually ahead of this PC (not only a version someone heard about). */
+  const phoneUp = $derived(onDesktopApp() ? phoneUpdate(sync.peers, sync.me) : null);
   /* The PC with the project folder (null everywhere else). Checked on open and whenever the app comes back. */
   let pc = $state<UpdateInfo | null>(null);
   let laterNow = $state(false);
@@ -47,19 +51,32 @@
   });
 
   const pcKey = $derived(pc?.newer ? `pc|${pc.changed}` : '');
-  const show = $derived.by((): 'newer' | 'pc' | 'older' | '' => {
+  const show = $derived.by((): 'phone' | 'newer' | 'pc' | 'older' | '' => {
+    if (phoneUp && !laterNow && (phoneUp.format > sync.me.format || seen.later !== phoneUp.version)) return 'phone';
     if (offer && !laterNow && (offer.must || seen.later !== offer.version)) return 'newer';
     if (pcKey && !laterNow && seen.later !== pcKey) return 'pc';
     if (older && seen.ok !== `${older.name}|${older.version}`) return 'older';
     return '';
   });
-  /* Phone: the paired PC's copy of that version is being fetched (or Android said no). */
-  const upd = $derived(offer?.from && sync.update?.id === offer.from.id ? sync.update : null);
-  const canUpdate = $derived(show === 'pc' || (onPhone() ? !!offer?.from : !!pc));
+  /* Copying an installer, from a paired device or from GitHub Releases. */
+  const upd = $derived.by(() => {
+    const u = sync.update;
+    if (!u) return null;
+    if (phoneUp && u.id === phoneUp.id) return u;
+    if (u.id === 'release') return u;
+    if (offer?.from && u.id === offer.from.id) return u;
+    return null;
+  });
+  const phoneReady = $derived(show === 'phone' && !!phoneUp?.setup);
+  const canDownload = $derived(show === 'phone' && !!phoneUp && !phoneUp.setup);
+  const canUpdate = $derived(show === 'pc' || phoneReady || (show === 'newer' && (onPhone() ? !!offer?.from : !!pc)));
 
   function later() {
     if (show === 'pc') onseen({ ...seen, later: pcKey });
-    else if (offer?.must) laterNow = true;
+    else if (show === 'phone' && phoneUp) {
+      if (phoneUp.format > sync.me.format) laterNow = true;
+      else onseen({ ...seen, later: phoneUp.version });
+    } else if (offer?.must) laterNow = true;
     else if (offer) onseen({ ...seen, later: offer.version });
   }
   function ok() {
@@ -67,6 +84,10 @@
   }
   async function update() {
     msg = '';
+    if (phoneReady && phoneUp) {
+      s.updateFromPhone(phoneUp.id);
+      return;
+    }
     if (onPhone()) {
       if (offer?.from) s.updateFromPc(offer.from.id);
       return;
@@ -74,6 +95,9 @@
     /* The PC updater rebuilds from the project folder and closes the app first, so everything is saved now. */
     await save();
     if (!(await updateStart())) msg = "The updater couldn't start. Run \"Update desktop app\" in the project folder.";
+  }
+  function download() {
+    if (phoneUp) s.downloadRelease(phoneUp.version);
   }
 </script>
 
@@ -88,7 +112,13 @@
       {/if}
     </span>
     <div class="body">
-      {#if show === 'newer' && offer}
+      {#if show === 'phone' && phoneUp}
+        <b>{phoneReady ? 'Update available from your phone' : `${phoneUp.name} has a newer version ${phoneUp.version}`}</b>
+        {#if phoneReady}<small>It comes from {phoneUp.name} over Wi-Fi. Nothing is downloaded from the internet.</small>
+        {:else}<small>Download the official release from GitHub, check its signature, then open the installer.</small>{/if}
+        {#if upd?.step === 'copying'}<small>{upd.msg || 'Getting it…'}{upd.total ? ` · ${Math.round((upd.got / upd.total) * 100)}%` : ''}</small>
+        {:else if upd?.msg}<small>{upd.msg}</small>{/if}
+      {:else if show === 'newer' && offer}
         <b>{offer.by} has a newer version {offer.version}</b>
         {#if upd?.step === 'copying'}<small>Getting it{upd.total ? ` · ${Math.round((upd.got / upd.total) * 100)}%` : '…'}</small>
         {:else if upd?.msg}<small>{upd.msg}</small>{/if}
@@ -103,6 +133,7 @@
           <button type="button" class="btn" onclick={ok}>OK</button>
         {:else}
           {#if canUpdate}<button type="button" class="btn go" disabled={!!sync.busy || upd?.step === 'copying'} onclick={update}>Update</button>{/if}
+          {#if canDownload}<button type="button" class="btn go" disabled={!!sync.busy || upd?.step === 'copying'} onclick={download}>Download release</button>{/if}
           <button type="button" class="btn" onclick={later}>Later</button>
         {/if}
       </div>
