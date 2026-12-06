@@ -21,7 +21,7 @@ app at once. Fuwa Plan, Fuwa Focus and Fuwa Note are built on it.
 | `src/look/base.css` | Body text, headings, focus ring and reduced motion, the same in every app. |
 | `src/look/themes.ts` | Themes made from four colours (`tokens()`), readability checks, "Make it readable", dark partners, colours from a picture. |
 | `src/look/skins.ts` | The list of built-in themes (names, swatches, light or dark). |
-| `android/` | `padForSystemBars()`: pads the Android page by the status bar, the display cutout, the gesture bar and the keyboard. The bars show that app's own page colour. `BackgroundSync` is an inexact Wi-Fi alarm, off until the app turns it on, with no notification. |
+| `android/` | `padForSystemBars()`: pads the Android page by the status bar, the display cutout, the gesture bar and the keyboard. The bars show that app's own page colour. `BackgroundSync` is an inexact Wi-Fi alarm, off until the app turns it on, with no notification. `setEnabled`, `due` and `clearDue` are `@JvmStatic`, so Rust can call them. |
 
 ## Using it in an app
 

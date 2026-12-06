@@ -14,6 +14,9 @@ import android.os.SystemClock
  * An inexact alarm, about every 30 minutes, and only while Wi-Fi is connected.
  * No notification, and no server. The app registers [Tick] and, when [due] is set, runs its own sync
  * with devices it has already paired. The merge stays in the app.
+ *
+ * [setEnabled], [due] and [clearDue] are `@JvmStatic`. Rust looks them up as static Java methods.
+ * A Kotlin `object` method without that annotation is an instance method, and the lookup throws.
  */
 object BackgroundSync {
   const val ACTION = "app.fuwa.core.BACKGROUND_SYNC"
@@ -22,6 +25,7 @@ object BackgroundSync {
   private const val DUE = "due"
   private const val INTERVAL_MS = 30 * 60 * 1000L
 
+  @JvmStatic
   fun setEnabled(context: Context, on: Boolean) {
     prefs(context).edit().putBoolean(ON, on).apply()
     if (on) schedule(context) else cancel(context)
@@ -30,8 +34,10 @@ object BackgroundSync {
   fun enabled(context: Context): Boolean = prefs(context).getBoolean(ON, false)
 
   /** True after a tick found Wi-Fi. The app clears it once it has synced. */
+  @JvmStatic
   fun due(context: Context): Boolean = prefs(context).getBoolean(DUE, false)
 
+  @JvmStatic
   fun clearDue(context: Context) {
     prefs(context).edit().putBoolean(DUE, false).apply()
   }
