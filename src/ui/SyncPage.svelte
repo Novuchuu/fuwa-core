@@ -196,6 +196,16 @@
       <p class="sub note" role="status">⏰ The clocks here and on {p.name} are {clockGap(p.skew ?? 0)} apart, so things could land on the wrong day. Set both to automatic time.</p>
     {/each}
     {#if sync.peers.some((p) => s.versionState(p) === 'update-them')}<p class="sub note">Sync is paused until the other device updates.</p>{/if}
+    {#if sync.undo}
+      <div class="card ahead undo">
+        <b>Undo the sync with {sync.undo.from}</b>
+        <p class="sub">{sync.undo.text}. This is kept on this device for a few minutes, separate from the daily backups.</p>
+        <button class="btn dark" type="button" onclick={() => s.undoSync()}>Undo</button>
+      </div>
+    {/if}
+    {#if sync.check}
+      <p class="sub note" role="status">The last sync with {sync.check.from} did not match. It was tried again. The note stays on this device.</p>
+    {/if}
     {#if msg}<p class="sub msg" aria-live="polite">{msg}</p>{/if}
 
     {#if !pc}

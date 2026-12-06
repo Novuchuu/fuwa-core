@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.7.0 (6 December 2026)
+- After a sync, both devices compare a fingerprint of the merged data. It travels only inside the encrypted sync,
+  and it is not kept in the saved document. When the two sides do not match, this device syncs once more and
+  keeps a short note of that on the device (`readNotes`). Nothing is uploaded.
+- A large incoming sync (anything removed, or several edits) keeps a local snapshot for ten minutes, separate
+  from the daily backups. Settings → Sync and the sync line both offer Undo. The snapshot is not synced.
+
 ## 0.6.0 (6 December 2026)
 - Many-device merge. Rows that only have `mod` still merge as in 0.5.0, so data saved by the current apps, and a
   device that has not been updated, keep syncing. `touch` stamps the fields an edit really changed with a version

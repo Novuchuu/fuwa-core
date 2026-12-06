@@ -68,4 +68,30 @@ describe('a change made while a sync is under way', () => {
     ]);
     expect(wire.replies.at(-1)).toEqual(['merged', 'ok']);
   });
+
+  it('keeps an undo when a sync removes something, and undo puts it back', async () => {
+    wire.during = () => {};
+    const x = app();
+    await x.s.startSyncHost();
+    await wire.handlers.begin({ id: 'ph1' });
+    await wire.handlers.merged({ id: 'ph1', data: JSON.stringify({ items: [] }) });
+    expect(x.s.sync.undo?.from).toBe('your other device');
+    await x.s.undoSync();
+    expect(x.get().items.map((i) => i.id)).toEqual(['a']);
+    expect(x.s.sync.undo).toBeNull();
+  });
+
+  it('syncs again once when the fingerprint does not match', async () => {
+    wire.during = () => {};
+    wire.sent = '';
+    const x = app();
+    await x.s.startSyncHost();
+    await wire.handlers.begin({ id: 'ph1' });
+    await wire.handlers.merged({ id: 'ph1', data: JSON.stringify({ items: [{ id: 'a', title: 'Lab 4', mod: 1 }], _fp: 'not-the-hash' }) });
+    expect(x.s.sync.check?.from).toBe('your other device');
+    expect(x.s.notes()[0].kind).toBe('repair');
+    await wire.handlers.done({ id: 'ph1' });
+    await vi.waitFor(() => expect(wire.sent).not.toBe(''));
+    expect(JSON.parse(wire.sent)._fp).toEqual(expect.any(String));
+  });
 });

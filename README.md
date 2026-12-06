@@ -9,7 +9,7 @@ app at once. Fuwa Plan, Fuwa Focus and Fuwa Note are built on it.
 | `src/native.ts` | The page's side of the native calls (notifications, data file, backups, buzz, clipboard, sync). Does nothing in a plain browser. |
 | `src/saver.svelte.ts` | Saving in batches (`save()`, `saveNow()`), to the data file in the app or localStorage in a browser. |
 | `src/merge.ts` | Three-way merge for sync: lists matched by id, fields compared one by one. A row that only has `mod` still lets the newer time win, so saved data stays as it is. A row stamped with `touch` uses a per-device version, so a wrong clock cannot pick the winner, and `bury` leaves a tombstone so a delete does not come back. |
-| `src/sync.svelte.ts` | Running syncs: auto sync on phones, answering other devices, pairing questions, versions, "Update from the PC". |
+| `src/sync.svelte.ts` | Running syncs: auto sync on phones, answering other devices, pairing questions, versions, "Update from the PC". After a sync both sides compare a fingerprint, and a large incoming change can be undone. |
 | `src/hold.svelte.ts`, `src/ui/HoldMenu.svelte` | Tap to open, press and hold (or right-click) for quick actions. |
 | `src/back.svelte.ts` | The phone's Back gesture closes the newest sheet or menu first. |
 | `src/ui/Sheet.svelte` | A sheet that slides up from the bottom. |
