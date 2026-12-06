@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 0.11.1 (6 December 2026)
+- Android background sync can be called from Rust. `setEnabled`, `due` and `clearDue` are static methods. A Kotlin object method that is not static is invisible to that call, and the app closed as soon as it opened.
+
 ## 0.11.0 (6 December 2026)
 - `fuwa-syncd` does one quiet sync and then exits. It talks only to devices this computer has already paired, on this network, or merges the encrypted folder when that is on and nothing on the network answered. While background sync is off it exits without reading the app's files and without opening a connection. Each try is kept in the sync history on this device. Nothing is uploaded and no notification is shown.
 - Windows startup: `apply_windows_startup` registers `fuwa-syncd.exe` beside the app, or `<app> --fuwa-background` when that file is not there, and removes the entry when background sync is turned off. Each app has its own startup value. The installer ships the helper with Tauri's `bundle.externalBin` (sidecar `fuwa-syncd-<target-triple>.exe`). Tauri 2's NSIS bundler places it next to the app exe. The README has the bin, the config and the build step.
