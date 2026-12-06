@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.0 (6 December 2026)
+- `fuwa-syncd` does one quiet sync and then exits. It talks only to devices this computer has already paired, on this network, or merges the encrypted folder when that is on and nothing on the network answered. While background sync is off it exits without reading the app's files and without opening a connection. Each try is kept in the sync history on this device. Nothing is uploaded and no notification is shown.
+- Windows startup: `apply_windows_startup` registers `fuwa-syncd.exe` beside the app, or `<app> --fuwa-background` when that file is not there, and removes the entry when background sync is turned off. Each app has its own startup value. The installer ships the helper with Tauri's `bundle.externalBin` (sidecar `fuwa-syncd-<target-triple>.exe`). Tauri 2's NSIS bundler places it next to the app exe. The README has the bin, the config and the build step.
+
 ## 0.10.0 (6 December 2026)
 - A paired device can be reached on the phone's hotspot or over a USB cable. The last address is still tried
   first, then discovery, then an address the person typed, then the usual hotspot and USB gateways.

@@ -6,12 +6,14 @@
 //! - `p2p`: pairing and syncing with another device on the same Wi-Fi (Noise + SPAKE2, no server).
 //!
 //! Each app calls [`configure`] once at start with its own name, version, data format and ports, so two Fuwa
-//! apps on one computer never answer each other's sync.
+//! apps on one computer never answer each other's sync. [`syncd::run`] is the quiet Windows helper: one pass
+//! with paired devices on this network, or the encrypted folder when that is on, then it exits.
 
 use std::sync::OnceLock;
 
 pub mod away;
 pub mod backup;
+pub(crate) mod docmerge;
 pub mod mcp;
 pub mod mine;
 pub mod near;
@@ -19,6 +21,7 @@ pub mod p2p;
 pub mod release;
 pub mod share;
 pub mod state;
+pub mod syncd;
 pub mod update;
 
 /// The folder shared by every Fuwa app on this computer (`…/fuwa`). Settings for the local MCP server

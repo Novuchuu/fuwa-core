@@ -7,6 +7,7 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 import type { McpLogEntry, McpPatch, McpStatus } from './mcp';
+import type { SyncNote } from './syncCheck';
 import { cancel, isPermissionGranted, requestPermission, Schedule, sendNotification } from '@tauri-apps/plugin-notification';
 import { notificationFeedback, selectionFeedback } from '@tauri-apps/plugin-haptics';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -314,6 +315,20 @@ export async function syncBackground(): Promise<boolean> {
     return (await invoke<boolean>('sync_background')) === true;
   } catch {
     return false;
+  }
+}
+
+/** Notes the background helper wrote. Empty when the app has not added the command. */
+export async function syncHistory(): Promise<SyncNote[]> {
+  if (!canSync()) return [];
+  try {
+    const list = await invoke<SyncNote[]>('sync_history');
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (n) => n && typeof n.at === 'number' && typeof n.detail === 'string' && (n.kind === 'ok' || n.kind === 'fail' || n.kind === 'repair' || n.kind === 'mismatch')
+    );
+  } catch {
+    return [];
   }
 }
 

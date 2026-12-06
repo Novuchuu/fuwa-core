@@ -39,6 +39,6 @@ jobs:
       - name: Verify
         run: npm run verify
 
-      - name: Cargo check
+      - name: Cargo test
         working-directory: rust
-        run: cargo +stable check
+        run: cargo +stable test --all-targets

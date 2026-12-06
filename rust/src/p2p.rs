@@ -1180,7 +1180,7 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
 }
 
 /// Sorted-key JSON, the same text the page writes for a delta's full document.
-fn canonical(v: &Value) -> String {
+pub(crate) fn canonical(v: &Value) -> String {
     match v {
         Value::Null => "null".into(),
         Value::Bool(true) => "true".into(),

@@ -191,3 +191,26 @@ export function readNotes(app: string): SyncNote[] {
     return [];
   }
 }
+
+const KINDS = new Set<SyncNote['kind']>(['mismatch', 'repair', 'ok', 'fail']);
+
+/** Fold notes the desktop helper wrote into this device's history. A long line is dropped. Not synced. */
+export function absorbHistory(app: string, extra: SyncNote[]): SyncNote[] {
+  const all = readNotes(app);
+  const have = new Set(all.map((n) => `${n.at}\0${n.kind}\0${n.detail}`));
+  for (const n of extra) {
+    if (!n || typeof n.at !== 'number' || typeof n.detail !== 'string' || typeof n.peer !== 'string') continue;
+    if (!KINDS.has(n.kind) || n.detail.length === 0 || n.detail.length > 160) continue;
+    const key = `${n.at}\0${n.kind}\0${n.detail}`;
+    if (have.has(key)) continue;
+    have.add(key);
+    all.push({ at: n.at, peer: n.peer.slice(0, 40), kind: n.kind, detail: n.detail });
+  }
+  const kept = all.slice(-40);
+  try {
+    localStorage.setItem(notesKey(app), JSON.stringify(kept));
+  } catch {
+    /* still returned for this run */
+  }
+  return kept;
+}
