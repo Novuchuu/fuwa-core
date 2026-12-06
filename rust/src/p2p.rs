@@ -60,6 +60,8 @@ const MAX_MESSAGE: usize = 1 << 30;
 /// Noise messages are at most 65535 bytes; plaintext goes in pieces that leave room for the tag.
 const CHUNK: usize = 65_000;
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long to try the address we already know, before asking the network where the device is.
+const REMEMBERED_WAIT: Duration = Duration::from_millis(400);
 
 /// The phone app sent over Wi-Fi by "Update from the PC" is never bigger than this.
 const MAX_UPDATE: u64 = 400 << 20;
@@ -739,20 +741,132 @@ fn plan(mine_list: &[MediaItem], theirs: &[MediaItem], wanted: &[String]) -> (Ve
     (send, fetch)
 }
 
-fn send_files(c: &mut Chan, media: &Path, keys: &[String]) -> Res<usize> {
+/// Copy bytes we already have (same hash, any key) onto `key`. True when the network does not need to carry it.
+fn take_local(media: &Path, have: &[MediaItem], key: &str, hash: &str, kind: &str) -> bool {
+    if hash.is_empty() {
+        return false;
+    }
+    let Some(src) = have.iter().find(|m| m.hash == hash && m.key != key) else { return false };
+    let Ok(bytes) = mine::get(media, &src.key) else { return false };
+    mine::put(media, key, kind, &bytes, None).is_ok()
+}
+
+fn part_name(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hex: String = Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("partial-{hex}")
+}
+
+fn part_len(media: &Path, key: &str) -> u64 {
+    std::fs::metadata(media.join(format!("{}.part", part_name(key)))).map(|m| m.len()).unwrap_or(0)
+}
+
+fn partials(media: &Path, keys: &[String]) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    for k in keys {
+        let n = part_len(media, k);
+        if n > 0 {
+            m.insert(k.clone(), json!(n));
+        }
+    }
+    m
+}
+
+fn all_partials(media: &Path) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    let Ok(rd) = std::fs::read_dir(media) else { return m };
+    for item in rd.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if let Some(stem) = name.strip_suffix(".key") {
+            if !stem.starts_with("partial-") {
+                continue;
+            }
+            let Ok(key) = std::fs::read_to_string(item.path()) else { continue };
+            let n = std::fs::metadata(media.join(format!("{stem}.part"))).map(|meta| meta.len()).unwrap_or(0);
+            if n > 0 && !key.is_empty() {
+                m.insert(key, json!(n));
+            }
+        }
+    }
+    m
+}
+
+fn part_map(v: Option<&Value>) -> std::collections::HashMap<String, u64> {
+    let mut out = std::collections::HashMap::new();
+    let Some(obj) = v.and_then(Value::as_object) else { return out };
+    for (k, n) in obj {
+        if let Some(n) = n.as_u64() {
+            out.insert(k.clone(), n);
+        }
+    }
+    out
+}
+
+const MEDIA_CHUNK: usize = 256 * 1024;
+
+fn send_files(c: &mut Chan, media: &Path, keys: &[String], resume: bool, offsets: &std::collections::HashMap<String, u64>) -> Res<usize> {
     let list = media_list(media);
     let mut n = 0;
     for k in keys {
         let Some(item) = list.iter().find(|x| &x.key == k) else { continue };
         let Ok(bytes) = mine::get(media, k) else { continue };
-        c.send(&json!({"t": "file", "key": k, "kind": item.kind}), &bytes)?;
+        if resume {
+            let mut off = offsets.get(k).copied().unwrap_or(0) as usize;
+            if off > bytes.len() {
+                off = 0;
+            }
+            while off < bytes.len() {
+                let end = (off + MEDIA_CHUNK).min(bytes.len());
+                // A dropped connection stops the sync; the part file lets the next one continue.
+                c.send(&json!({"t": "file", "key": k, "kind": item.kind, "hash": item.hash, "off": off, "size": bytes.len()}), &bytes[off..end])?;
+                off = end;
+            }
+            if bytes.is_empty() {
+                continue;
+            }
+        } else if c.send(&json!({"t": "file", "key": k, "kind": item.kind}), &bytes).is_err() {
+            return Err("The file was cut off. It will continue at the next sync.".into());
+        }
         n += 1;
     }
     c.send(&json!({"t": "end"}), &[])?;
     Ok(n)
 }
 
-fn recv_files(c: &mut Chan, media: &Path, allowed: &[String], room: impl Fn() -> Option<u64>) -> Res<usize> {
+fn accept_part(media: &Path, key: &str, kind: &str, hash: &str, off: u64, size: u64, chunk: &[u8], room: Option<u64>) -> bool {
+    if key.is_empty() || size == 0 || size > (64 << 20) || off > size {
+        return false;
+    }
+    let path = media.join(format!("{}.part", part_name(key)));
+    let _ = std::fs::write(media.join(format!("{}.key", part_name(key))), key);
+    let mut have = if off == 0 { Vec::new() } else { std::fs::read(&path).unwrap_or_default() };
+    if have.len() as u64 != off {
+        return false;
+    }
+    have.extend_from_slice(chunk);
+    if have.len() as u64 > size {
+        return false;
+    }
+    if have.len() as u64 == size {
+        if !hash.is_empty() {
+            use sha2::{Digest, Sha256};
+            let got = Sha256::digest(&have).iter().map(|b| format!("{b:02x}")).collect::<String>();
+            if got != hash {
+                let _ = std::fs::remove_file(&path);
+                return false;
+            }
+        }
+        let ok = mine::put(media, key, kind, &have, room).is_ok();
+        let _ = std::fs::remove_file(&path);
+        return ok;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, &have).is_ok()
+}
+
+fn recv_files(c: &mut Chan, media: &Path, allowed: &[String], _resume: bool, room: impl Fn() -> Option<u64>) -> Res<usize> {
     let mut n = 0;
     loop {
         let (h, body) = c.recv()?;
@@ -761,9 +875,21 @@ fn recv_files(c: &mut Chan, media: &Path, allowed: &[String], room: impl Fn() ->
             Some("file") => {
                 let key = h.get("key").and_then(Value::as_str).unwrap_or("");
                 let kind = h.get("kind").and_then(Value::as_str).unwrap_or("");
-                // Only what was asked for (or agreed to be sent) is stored.
-                if allowed.iter().any(|k| k == key) && mine::put(media, key, kind, &body, room()).is_ok() {
-                    n += 1;
+                if !allowed.iter().any(|k| k == key) {
+                    continue;
+                }
+                let hashed = h.get("hash").and_then(Value::as_str).unwrap_or("");
+                if hashed.is_empty() && h.get("off").is_none() {
+                    // A whole file, the way devices spoke before resume.
+                    if mine::put(media, key, kind, &body, room()).is_ok() {
+                        n += 1;
+                    }
+                } else {
+                    let off = h.get("off").and_then(Value::as_u64).unwrap_or(0);
+                    let size = h.get("size").and_then(Value::as_u64).unwrap_or(body.len() as u64);
+                    if accept_part(media, key, kind, hashed, off, size, &body, room()) && part_len(media, key) == 0 {
+                        n += 1;
+                    }
                 }
             }
             _ => return Err("Unexpected reply.".into()),
@@ -987,6 +1113,88 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
     }
 }
 
+/// Sorted-key JSON, the same text the page writes for a delta's full document.
+fn canonical(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(true) => "true".into(),
+        Value::Bool(false) => "false".into(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()),
+        Value::Array(a) => {
+            let parts: Vec<String> = a.iter().map(canonical).collect();
+            format!("[{}]", parts.join(","))
+        }
+        Value::Object(o) => {
+            let mut keys: Vec<&String> = o.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys.iter().filter_map(|k| o.get(*k).map(|val| format!("{}:{}", serde_json::to_string(k).unwrap_or_default(), canonical(val)))).collect();
+            format!("{{{}}}", parts.join(","))
+        }
+    }
+}
+
+fn as_id_list(v: &Value) -> Vec<(String, Value)> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str).map(|id| (id.to_string(), item.clone())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A delta becomes the full document when it names the base both devices still share. Otherwise the text is unchanged.
+fn expand_if_delta(dir: &Path, id: &str, text: &str) -> Res<String> {
+    let Ok(v) = serde_json::from_str::<Value>(text) else { return Ok(text.to_string()) };
+    if v.get("_delta").and_then(Value::as_u64) != Some(1) {
+        return Ok(text.to_string());
+    }
+    let want = v.get("_base").and_then(Value::as_str).unwrap_or("");
+    if want.is_empty() || want != base_fp(dir, id) {
+        return Err("The delta doesn't match the last sync. It will be sent in full next time.".into());
+    }
+    let Some(raw) = read_base(dir, id) else {
+        return Err("The delta doesn't match the last sync. It will be sent in full next time.".into());
+    };
+    let mut base: Value = serde_json::from_str(&raw).unwrap_or(Value::Object(serde_json::Map::new()));
+    let obj = base.as_object_mut().ok_or("bad base")?;
+    if let Some(drop) = v.get("drop").and_then(Value::as_array) {
+        for k in drop.iter().filter_map(Value::as_str) {
+            obj.remove(k);
+        }
+    }
+    if let Some(fields) = v.get("fields").and_then(Value::as_object) {
+        for (k, val) in fields {
+            obj.insert(k.clone(), val.clone());
+        }
+    }
+    if let Some(lists) = v.get("lists").and_then(Value::as_object) {
+        for (k, spec) in lists {
+            let cur = obj.get(k).cloned().unwrap_or(Value::Array(vec![]));
+            let mut rows = as_id_list(&cur);
+            let dels: std::collections::HashSet<String> = spec.get("del").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+            rows.retain(|(id, _)| !dels.contains(id));
+            let puts = spec.get("put").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut order: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
+            let mut map: std::collections::HashMap<String, Value> = rows.into_iter().collect();
+            for row in puts {
+                let Some(id) = row.get("id").and_then(Value::as_str).map(|s| s.to_string()) else { continue };
+                if !order.contains(&id) {
+                    order.push(id.clone());
+                }
+                map.insert(id, row);
+            }
+            let list: Vec<Value> = order.into_iter().filter_map(|id| map.remove(&id)).collect();
+            obj.insert(k.clone(), Value::Array(list));
+        }
+    }
+    if let Some(fp) = v.get("_fp").cloned() {
+        obj.insert("_fp".into(), fp);
+    }
+    Ok(canonical(&base))
+}
+
 /// Returns how many files moved, and the port the other device listens on (0 if it doesn't).
 fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, their_name: &str) -> Res<(usize, u16)> {
     let (h, _) = c.expect("hello")?;
@@ -1006,16 +1214,17 @@ fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, th
     note_version(&st.dir, id, &version, format, false, their_setup(&h), their_skew(&h), their_best(&h));
     let apk = ui.phone_app().is_some();
     let setup = crate::release::has_setup(&st.dir);
-    if format != crate::app().format {
-        // Different data formats: nothing is exchanged. Each side shows who needs to update.
-        c.send(&add(json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir)})), &[])?;
+    let (their_compat, their_delta, their_media) = caps(&h);
+    if format != crate::app().format && !their_compat {
+        // Different data formats, and this device did not say it can keep unknown fields. Nothing is exchanged.
+        c.send(&add(json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "compat": 1, "delta": 1, "media": 1})), &[])?;
         return Err("different version".into());
     }
     let Some(data) = ui.begin(id) else {
         c.send(&json!({"t": "busy"}), &[])?;
         return Err("busy".into());
     };
-    c.send(&add(json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND})), data.as_bytes())?;
+    c.send(&add(json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND, "compat": 1, "delta": if their_delta { 1 } else { 0 }, "media": if their_media { 1 } else { 0 }})), data.as_bytes())?;
     let (h, merged) = c.recv()?;
     match h.get("t").and_then(Value::as_str) {
         Some("merged") => {}
@@ -1023,6 +1232,7 @@ fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, th
         _ => return Err("Unexpected reply.".into()),
     }
     let merged = String::from_utf8(merged).map_err(err)?;
+    let merged = expand_if_delta(&st.dir, id, &merged)?;
     if !ui.merged(id, merged.clone()) {
         c.send(&json!({"t": "error", "msg": "The other device couldn't save the result."}), &[])?;
         return Err("not applied".into());
@@ -1030,15 +1240,23 @@ fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, th
     write_base(&st.dir, id, &merged)?;
     c.send(&json!({"t": "ok"}), &[])?;
     // Pictures and sounds.
-    c.expect("media")?;
+    let (mh, _) = c.expect("media")?;
+    let phone_list: Vec<MediaItem> = serde_json::from_value(mh.get("list").cloned().unwrap_or(Value::Null)).unwrap_or_default();
     let mine_list = media_list(&st.media);
-    c.send(&json!({"t": "media", "list": mine_list}), &[])?;
+    c.send(&json!({"t": "media", "list": mine_list, "part": all_partials(&st.media)}), &[])?;
     let (h, _) = c.expect("plan")?;
     let to_me: Vec<String> = serde_json::from_value(h.get("send").cloned().unwrap_or(Value::Null)).unwrap_or_default();
     let to_them: Vec<String> = serde_json::from_value(h.get("fetch").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+    let local: Vec<String> = serde_json::from_value(h.get("local").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+    for key in &local {
+        if let Some(item) = phone_list.iter().find(|m| &m.key == key) {
+            let _ = take_local(&st.media, &mine_list, key, &item.hash, &item.kind);
+        }
+    }
     let parent = st.media.parent().unwrap_or(&st.media).to_path_buf();
-    let got = recv_files(c, &st.media, &to_me, || crate::state::free_space(&parent))?;
-    let sent = send_files(c, &st.media, &to_them)?;
+    let parts = part_map(h.get("part"));
+    let got = recv_files(c, &st.media, &to_me, their_media, || crate::state::free_space(&parent))?;
+    let sent = send_files(c, &st.media, &to_them, their_media, &parts)?;
     Ok((got + sent, their_listen))
 }
 
@@ -1118,14 +1336,28 @@ pub fn is_local(ip: std::net::IpAddr) -> bool {
     }
 }
 
-fn connect(host: &str, port: u16) -> Res<TcpStream> {
+fn connect_for(host: &str, port: u16, wait: Duration) -> Res<TcpStream> {
     let addr: SocketAddr = host
         .parse::<std::net::IpAddr>()
         .ok()
         .filter(|ip| is_local(*ip))
         .map(|ip| SocketAddr::new(ip, port))
         .ok_or("That address isn't on your local network.")?;
-    TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|_| "Couldn't reach it. Is it on the same Wi-Fi with Fuwa Focus open?".to_string())
+    TcpStream::connect_timeout(&addr, wait).map_err(|_| "Couldn't reach it. Is it on the same Wi-Fi with the app open?".to_string())
+}
+
+fn connect(host: &str, port: u16) -> Res<TcpStream> {
+    connect_for(host, port, Duration::from_secs(3))
+}
+
+/// `compat`, `delta` and `media` on a hello. Missing means an older device: full documents, same format only, whole files.
+fn caps(h: &Value) -> (bool, bool, bool) {
+    let on = |k: &str| match h.get(k) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_u64() == Some(1),
+        _ => false,
+    };
+    (on("compat"), on("delta"), on("media"))
 }
 
 /// Pair with a PC. Returns it once the PC said yes.
@@ -1196,6 +1428,8 @@ pub struct Session {
     pub peer: Peer,
     c: Chan,
     host: (String, u16),
+    /// The other device can take a delta and resume a file. Older devices leave this false.
+    resume: bool,
 }
 
 /// What the phone's page gets to merge.
@@ -1205,13 +1439,20 @@ pub struct Opened {
     pub data: String,
     /// The data as both last agreed on it, when both still have the same copy; otherwise the merge keeps everything.
     pub base: Option<String>,
+    /// The other device accepts a delta of the merged document. Older devices omit this.
+    #[serde(default)]
+    pub delta: bool,
+    /// The other device will sync even when the save formats differ, keeping fields it does not know.
+    #[serde(default)]
+    pub compat: bool,
 }
 
 /// Reach a paired PC (where it was last, or wherever it answers on the network) and prove it's the same one.
 fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan, (String, u16))> {
     let peer = peers(dir).into_iter().find(|p| p.id == peer_id).ok_or("Not paired with that device.")?;
     let key = unhex(&peer.key).ok_or("bad key")?;
-    let first = if peer.port == 0 { Err("not listening".to_string()) } else { connect(&peer.host, peer.port) };
+    // The address from the last sync, for a fraction of a second, then discovery.
+    let first = if peer.port == 0 { Err("not listening".to_string()) } else { connect_for(&peer.host, peer.port, REMEMBERED_WAIT) };
     let stream = match first {
         Ok(s) => Ok((s, (peer.host.clone(), peer.port))),
         Err(e) => match discover(&peer.id) {
@@ -1231,7 +1472,7 @@ fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan
 
 pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let (peer, mut c, host) = reach(dir, keys, peer_id, b"SYNC")?;
-    c.send(&with_intros(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND})), &[])?;
+    c.send(&with_intros(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND, "compat": 1, "delta": 1, "media": 1})), &[])?;
     // The PC saves first, which can take a moment.
     let (h, data) = match c.recv() {
         Ok(r) => r,
@@ -1243,7 +1484,9 @@ pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
         let (version, format) = their_version(&h);
         let apk = h.get("apk").and_then(Value::as_bool).unwrap_or(false);
         note_version(dir, &peer.id, &version, format, apk, their_setup(&h), their_skew(&h), their_best(&h));
-        if format != crate::app().format {
+        let (compat, _, _) = caps(&h);
+        // An older device still refuses a different format. One that says compat will sync and keep unknown fields.
+        if format != crate::app().format && !compat {
             if t == Some("data") {
                 let _ = c.send(&json!({"t": "cancel"}), &[]);
             }
@@ -1262,7 +1505,8 @@ pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let theirs = h.get("base").and_then(Value::as_str).unwrap_or("");
     let base = if !theirs.is_empty() && base_fp(dir, &peer.id) == theirs { read_base(dir, &peer.id) } else { None };
     let data = String::from_utf8(data).map_err(err)?;
-    Ok((Session { peer, c, host }, Opened { data, base }))
+    let (compat, delta, media) = caps(&h);
+    Ok((Session { peer, c, host, resume: media }, Opened { data, base, delta, compat }))
 }
 
 /// A device that was introduced and has never synced with this one may not have heard of this one yet (it hears
@@ -1289,11 +1533,25 @@ pub fn finish(dir: &Path, media: &Path, mut s: Session, merged: &str, wanted: &[
     s.c.send(&json!({"t": "media", "list": mine_list}), &[])?;
     let (h, _) = s.c.expect("media")?;
     let theirs: Vec<MediaItem> = serde_json::from_value(h.get("list").cloned().unwrap_or(Value::Null)).unwrap_or_default();
-    let (send, fetch) = plan(&mine_list, &theirs, wanted);
-    s.c.send(&json!({"t": "plan", "send": send, "fetch": fetch}), &[])?;
-    let sent = send_files(&mut s.c, media, &send)?;
+    let (mut send, mut fetch) = plan(&mine_list, &theirs, wanted);
+    // Same bytes under another name: copy them here, and let the other device copy instead of receiving.
+    fetch.retain(|k| theirs.iter().find(|t| &t.key == k).is_none_or(|t| !take_local(media, &mine_list, k, &t.hash, &t.kind)));
+    let mut local = Vec::new();
+    send.retain(|k| {
+        let Some(m) = mine_list.iter().find(|m| &m.key == k) else { return false };
+        if !m.hash.is_empty() && theirs.iter().any(|t| t.hash == m.hash) {
+            local.push(k.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let part = partials(media, &fetch);
+    s.c.send(&json!({"t": "plan", "send": send, "fetch": fetch, "part": part, "local": local}), &[])?;
+    let their_parts = part_map(h.get("part"));
+    let sent = send_files(&mut s.c, media, &send, s.resume, &their_parts)?;
     let parent = media.parent().unwrap_or(media).to_path_buf();
-    let got = recv_files(&mut s.c, media, &fetch, || crate::state::free_space(&parent))?;
+    let got = recv_files(&mut s.c, media, &fetch, s.resume, || crate::state::free_space(&parent))?;
     touch(dir, &s.peer.id, Some(s.host.clone()));
     Ok(sent + got)
 }
@@ -1567,7 +1825,8 @@ mod tests {
         .unwrap();
         let line = match open(&phone.join("sync"), &phone_keys, &peer.id) {
             Ok((mut s, opened)) => {
-                assert_eq!(format, parent_format);
+                // Same format, or both sides speak compat (a different format still syncs, unknown fields kept).
+                assert!(opened.compat || format == parent_format, "compat {opened:?}");
                 assert_eq!(opened.data, "{\"pc\":1}");
                 send_merged(&mut s, "{\"from\":\"same\"}").unwrap();
                 finish(&phone.join("sync"), &phone.join("mine"), s, "{\"from\":\"same\"}", &[]).unwrap();
@@ -1623,9 +1882,9 @@ mod tests {
 
         let offer = st.offer(&pc_keys).unwrap();
         let other = run_format_child(port, &offer.code, crate::app().format + 1);
-        assert!(other.starts_with("PAIRED\nNOTHING"), "{other}");
+        assert!(other.starts_with("PAIRED\nDATA"), "{other}");
         std::thread::sleep(Duration::from_millis(100));
-        assert!(pc.applied.lock().unwrap().is_none(), "different format exchanges nothing");
+        assert_eq!(pc.applied.lock().unwrap().as_deref(), Some("{\"from\":\"same\"}"), "compat peers sync across formats");
         assert!(peers(&st.dir).iter().any(|p| p.host == "127.0.0.1"), "paired on localhost");
 
         let offer = st.offer(&pc_keys).unwrap();
@@ -1634,6 +1893,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(pc.applied.lock().unwrap().as_deref(), Some("{\"from\":\"same\"}"));
         st.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_delta_rebuilds_the_document_and_a_cut_off_file_resumes() {
+        let dir = tmp("delta-unit");
+        let sync = dir.join("sync");
+        std::fs::create_dir_all(&sync).unwrap();
+        let id = "ab".repeat(16);
+        let base = r#"{"items":[{"id":"a","title":"A"}],"n":1}"#;
+        write_base(&sync, &id, base).unwrap();
+        let hash = base_fp(&sync, &id);
+        let delta = format!(
+            r#"{{"_delta":1,"_base":"{hash}","_fp":"abc","lists":{{"items":{{"put":[{{"id":"b","title":"B"}}],"del":[]}}}},"fields":{{}},"drop":[]}}"#
+        );
+        let full = expand_if_delta(&sync, &id, &delta).unwrap();
+        let expect = canonical(&serde_json::json!({"_fp":"abc","items":[{"id":"a","title":"A"},{"id":"b","title":"B"}],"n":1}));
+        assert_eq!(full, expect);
+        // No compat flag: still not a reason to expand a plain document.
+        assert_eq!(expand_if_delta(&sync, &id, r#"{"from":"same"}"#).unwrap(), r#"{"from":"same"}"#);
+
+        let media = dir.join("mine");
+        std::fs::create_dir_all(&media).unwrap();
+        assert!(accept_part(&media, "img:a", "image/png", "", 0, 4, b"ab", None));
+        assert_eq!(part_len(&media, "img:a"), 2);
+        assert!(accept_part(&media, "img:a", "image/png", "", 2, 4, b"cd", None));
+        assert_eq!(mine::get(&media, "img:a").unwrap(), b"abcd");
+        assert!(canonical(&serde_json::json!({"n":1,"items":[{"title":"A","id":"a"}]})).contains("\"id\":\"a\""));
     }
 
     #[test]
