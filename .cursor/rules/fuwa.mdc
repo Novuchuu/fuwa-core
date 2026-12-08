@@ -1,0 +1,13 @@
+---
+description: Fuwa / fuwa-core defaults for coding agents
+alwaysApply: true
+---
+
+- Read `AGENTS.md` at the repo root before exploring; treat it as the source of truth for layout and commands.
+- Fuwa is local-first: no telemetry, cloud accounts, or third-party sync backends; network use is device-to-device or opt-in GitHub Releases only.
+- Never commit, log, or create signing material (minisign secret keys, Android keystores, keystore passwords).
+- Before opening a PR, run `npm run verify` and `cd rust && cargo test` (same as CI).
+- Keep diffs small and scoped; match existing Rust, TypeScript, and Kotlin style in the touched files.
+- Do not remove `@JvmStatic` from `BackgroundSync` methods that Rust calls; run `node scripts/background-sync-jni.mjs` if you edit that Kotlin file.
+- Per-app `SYNC_FORMAT`, ports, and `AppInfo` live in consumer app repos—update `README.md` tables here when documenting new apps or ports.
+- If you change npm scripts, CI workflows, or top-level directory layout, update `AGENTS.md` in the same PR.
