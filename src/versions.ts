@@ -15,12 +15,22 @@ export function newerVersion(a: string, b: string): boolean {
   return false;
 }
 
+export type SyncMe = { version: string; format: number; app_id?: string };
+
+/** Only compare versions when both sides run the same Fuwa app (same slug). Missing app id: no notice. */
+export function sameAppPeer(p: SyncPeer, me: SyncMe): boolean {
+  const a = me.app_id?.trim();
+  const b = p.app_id?.trim();
+  return !!(a && b && a === b);
+}
+
 /**
  * How another device's version stands against this one's. 'update-me': it has a newer data format, so this
  * device must update to sync. 'update-them': it has an older format and must update. 'newer': same format, a
  * newer app it can hand over. '' when nothing needs saying.
  */
-export function versionState(p: SyncPeer, me: { version: string; format: number }): 'update-me' | 'update-them' | 'newer' | '' {
+export function versionState(p: SyncPeer, me: SyncMe): 'update-me' | 'update-them' | 'newer' | '' {
+  if (!sameAppPeer(p, me)) return '';
   if (!p.format || !p.version) return '';
   if (p.format > me.format) return 'update-me';
   if (p.format < me.format) return 'update-them';
@@ -39,10 +49,11 @@ export interface Newest {
 }
 
 /** The newest version of this app on any paired device (or heard of through one), when it's newer than this one. */
-export function newestElsewhere(peers: SyncPeer[], me: { version: string; format: number }): Newest | null {
+export function newestElsewhere(peers: SyncPeer[], me: SyncMe): Newest | null {
   if (!me.version) return null;
   let best: Newest | null = null;
   for (const p of peers) {
+    if (!sameAppPeer(p, me)) continue;
     const seen: [string, string][] = [[p.version, p.name]];
     if (p.best_v) seen.push([p.best_v, p.best_by || p.name]);
     for (const [v, by] of seen) {
@@ -52,7 +63,7 @@ export function newestElsewhere(peers: SyncPeer[], me: { version: string; format
   }
   if (!best) return null;
   const b = best;
-  b.from = peers.find((p) => p.apk && p.version === b.version) ?? null;
+  b.from = peers.find((p) => sameAppPeer(p, me) && p.apk && p.version === b.version) ?? null;
   b.must = peers.some((p) => versionState(p, me) === 'update-me');
   return b;
 }
@@ -61,9 +72,9 @@ export function newestElsewhere(peers: SyncPeer[], me: { version: string; format
  * A paired phone (or a device that hasn't said it's a PC) with a newer version of this app.
  * Prefers one that already has the Windows installer saved. Null when nothing paired is ahead.
  */
-export function phoneUpdate(peers: SyncPeer[], me: { version: string }): SyncPeer | null {
+export function phoneUpdate(peers: SyncPeer[], me: SyncMe): SyncPeer | null {
   if (!me.version) return null;
-  const phones = peers.filter((p) => p.kind !== 'pc' && p.version && newerVersion(p.version, me.version));
+  const phones = peers.filter((p) => sameAppPeer(p, me) && p.kind !== 'pc' && p.version && newerVersion(p.version, me.version));
   phones.sort((a, b) => (newerVersion(a.version, b.version) ? -1 : 1));
   const newest = phones[0];
   if (!newest) return null;
@@ -71,7 +82,11 @@ export function phoneUpdate(peers: SyncPeer[], me: { version: string }): SyncPee
 }
 
 /** The paired device with the oldest version of this app, when it's older than this one, or null. */
-export function olderElsewhere(peers: SyncPeer[], me: { version: string }): SyncPeer | null {
+export function olderElsewhere(peers: SyncPeer[], me: SyncMe): SyncPeer | null {
   if (!me.version) return null;
-  return peers.filter((p) => p.version && newerVersion(me.version, p.version)).sort((a, b) => (newerVersion(a.version, b.version) ? 1 : -1))[0] ?? null;
+  return (
+    peers
+      .filter((p) => sameAppPeer(p, me) && p.version && newerVersion(me.version, p.version))
+      .sort((a, b) => (newerVersion(a.version, b.version) ? 1 : -1))[0] ?? null
+  );
 }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Paired-device version notices only compare devices running the same Fuwa app. Sync hello messages now
+  include the app slug; peers without an app id no longer trigger update prompts.
+- The paired-device list is deduplicated by public key on load and when re-pairing, stale entries age out after
+  30 days, versions refresh on each contact, and raw ids fall back to readable names like “Device ABCD”.
+- `p2p::sync_me_info()` returns `version`, `format`, and `app_id` for the `sync_me` command.
+
 ## 0.11.1 (6 December 2026)
 - Android background sync can be called from Rust. `setEnabled`, `due` and `clearDue` are static methods. A Kotlin object method that is not static is invisible to that call, and the app closed as soon as it opened.
 

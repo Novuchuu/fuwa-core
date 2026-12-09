@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { onDesktopApp, syncForget, syncRevoke, syncOffer, syncOfferCancel, syncPair, syncPairAt, syncRememberDirect, syncAway, syncAwaySet, openCamera, type PairOffer } from '../native';
   import type { Sync } from '../sync.svelte';
-  import { newerVersion, phoneUpdate } from '../versions';
+  import { newerVersion, phoneUpdate, sameAppPeer } from '../versions';
 
   /*
    * Settings → Sync, the same in every Fuwa app. Paired devices with Sync now (phone) or when they last synced
@@ -13,8 +13,8 @@
   const sync = $derived(s.sync);
   const pc = onDesktopApp();
   const phoneUp = $derived(pc ? phoneUpdate(sync.peers, sync.me) : null);
-  const olderPc = $derived(!pc ? sync.peers.find((p) => p.kind === 'pc' && p.version && newerVersion(sync.me.version, p.version)) : undefined);
-  const olderPhone = $derived(pc ? sync.peers.find((p) => p.kind !== 'pc' && p.version && newerVersion(sync.me.version, p.version)) : undefined);
+  const olderPc = $derived(!pc ? sync.peers.find((p) => sameAppPeer(p, sync.me) && p.kind === 'pc' && p.version && newerVersion(sync.me.version, p.version)) : undefined);
+  const olderPhone = $derived(pc ? sync.peers.find((p) => sameAppPeer(p, sync.me) && p.kind !== 'pc' && p.version && newerVersion(sync.me.version, p.version)) : undefined);
   let msg = $state('');
   let forgetting = $state('');
 

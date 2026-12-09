@@ -183,6 +183,9 @@ pub struct Peer {
     /// The name of the device that introduced it, "" when it was paired here with a code.
     #[serde(default)]
     pub via: String,
+    /// Its Fuwa app slug when last heard (`fuwa-plan`, …). Empty before peers started sending it.
+    #[serde(default)]
+    pub app_id: String,
 }
 
 /// A device that was forgotten, and when (ms). Kept and passed along so the others drop it too.
@@ -198,6 +201,8 @@ pub struct Gone {
 /// At most this many paired devices are taken from introductions, and this many "gone" notes kept.
 const MAX_PEERS: usize = 64;
 const MAX_GONE: usize = 256;
+/// Paired devices not reached in this long are dropped on load (30 days).
+const PEER_STALE_MS: u64 = 30 * 86_400_000;
 
 /// What this device is, as told to the others.
 pub const MY_KIND: &str = if cfg!(any(target_os = "android", target_os = "ios")) { "phone" } else { "pc" };
@@ -222,11 +227,32 @@ fn peers_path(dir: &Path) -> PathBuf {
     dir.join("peers.json")
 }
 
-pub fn peers(dir: &Path) -> Vec<Peer> {
+fn read_peers_raw(dir: &Path) -> Vec<Peer> {
     std::fs::read(peers_path(dir))
         .ok()
         .and_then(|b| serde_json::from_slice::<Vec<Peer>>(&b).ok())
         .unwrap_or_default()
+}
+
+/// Paired devices, deduplicated by public key, stale ones removed, names cleaned for display.
+pub fn peers(dir: &Path) -> Vec<Peer> {
+    let mut list = read_peers_raw(dir);
+    if normalize_peers(&mut list, now_ms()) {
+        let _ = save_peers(dir, &list);
+    }
+    list.into_iter().map(|mut p| {
+        p.name = peer_display_name(&p);
+        p
+    }).collect()
+}
+
+/// Version, format and app slug for the Sync page (`sync_me` in each app).
+pub fn sync_me_info() -> Value {
+    json!({
+        "version": crate::app().version,
+        "format": crate::app().format,
+        "app_id": crate::app().slug,
+    })
 }
 
 fn save_peers(dir: &Path, list: &[Peer]) -> Res<()> {
@@ -237,9 +263,18 @@ fn save_peers(dir: &Path, list: &[Peer]) -> Res<()> {
 }
 
 pub fn remember(dir: &Path, p: Peer) -> Res<()> {
-    let mut list = peers(dir);
-    list.retain(|x| x.id != p.id);
-    list.push(p);
+    let mut list = read_peers_raw(dir);
+    let _ = normalize_peers(&mut list, now_ms());
+    if let Some(i) = list.iter().position(|x| x.key == p.key) {
+        list[i] = merge_peer(list[i].clone(), p);
+    } else {
+        list.retain(|x| x.id != p.id);
+        let mut p = p;
+        if let Some(id) = id_for_key(&p.key) {
+            p.id = id;
+        }
+        list.push(p);
+    }
     save_peers(dir, &list)
 }
 
@@ -467,6 +502,133 @@ fn clean_name(v: Option<&str>, fallback: &str) -> String {
     if s.is_empty() { fallback.to_string() } else { s }
 }
 
+fn safe_app_id(v: Option<&str>) -> String {
+    v.filter(|s| !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn their_app_id(h: &Value) -> String {
+    safe_app_id(h.get("app").and_then(Value::as_str))
+}
+
+fn looks_like_raw_id(name: &str, id: &str) -> bool {
+    if name.is_empty() {
+        return true;
+    }
+    if name == id {
+        return true;
+    }
+    if name.len() >= 6 && name.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if name.len() >= 8 && name.bytes().all(|b| b.is_ascii_hexdigit()) && id.len() >= 8 && name.to_ascii_lowercase() == id[..name.len().min(id.len())].to_ascii_lowercase() {
+        return true;
+    }
+    false
+}
+
+fn is_human_name(name: &str, id: &str) -> bool {
+    !name.is_empty() && !looks_like_raw_id(name, id)
+}
+
+/// Readable label for the Sync page when the stored name is missing or just an id.
+pub fn peer_display_name(p: &Peer) -> String {
+    let stored = clean_name(Some(&p.name), "");
+    if is_human_name(&stored, &p.id) {
+        return stored;
+    }
+    let tail: String = p.id.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    if tail.is_empty() {
+        "Device".into()
+    } else {
+        format!("Device {}", tail.to_ascii_uppercase())
+    }
+}
+
+fn id_for_key(key: &str) -> Option<String> {
+    let raw = unhex(key).filter(|k| k.len() == 32)?;
+    Some(device_id(&raw))
+}
+
+fn stale_peer(p: &Peer, now: u64) -> bool {
+    let seen = if p.last > 0 { p.last } else { p.since };
+    // Ignore tiny test stamps and entries that were never reached.
+    if seen < 1_000_000_000_000 {
+        return false;
+    }
+    now.saturating_sub(seen) > PEER_STALE_MS
+}
+
+fn merge_peer(kept: Peer, other: Peer) -> Peer {
+    let newer = if other.last >= kept.last { other.clone() } else { kept.clone() };
+    let older = if other.last >= kept.last { kept.clone() } else { other.clone() };
+    let (name_a, name_b) = (clean_name(Some(&kept.name), ""), clean_name(Some(&other.name), ""));
+    let id = id_for_key(&kept.key)
+        .or_else(|| id_for_key(&other.key))
+        .unwrap_or_else(|| newer.id.clone());
+    let name = if is_human_name(&name_b, &id) {
+        name_b
+    } else if is_human_name(&name_a, &id) {
+        name_a
+    } else if !name_b.is_empty() {
+        name_b
+    } else {
+        name_a
+    };
+    let key = if kept.key.is_empty() { other.key } else { kept.key };
+    let mut out = newer;
+    out.id = id;
+    out.name = name;
+    out.key = key;
+    out.last = kept.last.max(other.last);
+    out.since = kept.since.max(other.since);
+    if out.host.is_empty() {
+        out.host = older.host;
+    }
+    if out.port == 0 {
+        out.port = older.port;
+    }
+    if out.kind.is_empty() {
+        out.kind = older.kind;
+    }
+    out.via = if !out.via.is_empty() { out.via } else { older.via };
+    out
+}
+
+/// Drop stale entries and fold duplicates that share a public key. Returns whether the list changed.
+fn normalize_peers(list: &mut Vec<Peer>, now: u64) -> bool {
+    let raw = list.clone();
+    list.retain(|p| !p.key.is_empty() && id_for_key(&p.key).is_some());
+    for p in list.iter_mut() {
+        if let Some(id) = id_for_key(&p.key) {
+            p.id = id;
+        }
+    }
+    let mut by_key: std::collections::HashMap<String, Peer> = std::collections::HashMap::new();
+    for p in list.drain(..) {
+        match by_key.remove(&p.key) {
+            None => by_key.insert(p.key.clone(), p),
+            Some(old) => {
+                let m = merge_peer(old, p);
+                by_key.insert(m.key.clone(), m)
+            }
+        };
+    }
+    let mut out: Vec<Peer> = by_key.into_values().collect();
+    out.retain(|p| !stale_peer(p, now));
+    let changed = serde_json::to_vec(&raw).ok() != serde_json::to_vec(&out).ok();
+    *list = out;
+    changed
+}
+
+fn with_app(mut head: Value) -> Value {
+    if let Some(o) = head.as_object_mut() {
+        o.insert("app".into(), json!(crate::app().slug));
+    }
+    head
+}
+
 /// Their clock against ours, in seconds, from the `now` (ms) in their message; 0 when they didn't send one.
 fn their_skew(h: &Value) -> i64 {
     match h.get("now").and_then(Value::as_u64) {
@@ -495,10 +657,18 @@ fn clean_version(v: Option<&str>) -> Option<String> {
 
 /// The newest version this device has heard of on any paired device (theirs, or one they heard of), and who has it,
 /// when it's newer than this app. Sent along at every sync.
+fn peer_counts_for_version(p: &Peer) -> bool {
+    let mine = crate::app().slug;
+    !p.app_id.is_empty() && p.app_id == mine
+}
+
 fn best_known(dir: &Path) -> Value {
     let mut best: Option<(String, String)> = None;
     for p in peers(dir) {
-        for (v, by) in [(p.version.clone(), p.name.clone()), (p.best_v.clone(), p.best_by.clone())] {
+        if !peer_counts_for_version(&p) {
+            continue;
+        }
+        for (v, by) in [(p.version.clone(), peer_display_name(&p)), (p.best_v.clone(), p.best_by.clone())] {
             if v.is_empty() || !version_newer(&v, crate::app().version) {
                 continue;
             }
@@ -526,10 +696,42 @@ fn their_setup(h: &Value) -> bool {
     h.get("setup").and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn note_version(dir: &Path, id: &str, version: &str, format: u64, apk: bool, setup: bool, skew: i64, best: (String, String)) {
-    let mut list = peers(dir);
+fn note_version(
+    dir: &Path,
+    id: &str,
+    name: Option<&str>,
+    app_id: &str,
+    version: &str,
+    format: u64,
+    apk: bool,
+    setup: bool,
+    skew: i64,
+    best: (String, String),
+) {
+    let mut list = read_peers_raw(dir);
     if let Some(p) = list.iter_mut().find(|p| p.id == id) {
-        if p.version != version || p.format != format || p.apk != apk || p.setup != setup || p.skew != skew || p.best_v != best.0 || p.best_by != best.1 {
+        let mut changed = false;
+        if !app_id.is_empty() && p.app_id != app_id {
+            p.app_id = app_id.to_string();
+            changed = true;
+        }
+        let same_app = app_id.is_empty() || app_id == crate::app().slug;
+        if let Some(n) = name {
+            let n = clean_name(Some(n), "");
+            if is_human_name(&n, &p.id) && p.name != n {
+                p.name = n;
+                changed = true;
+            }
+        }
+        if same_app
+            && (p.version != version
+                || p.format != format
+                || p.apk != apk
+                || p.setup != setup
+                || p.skew != skew
+                || p.best_v != best.0
+                || p.best_by != best.1)
+        {
             p.version = version.to_string();
             p.format = format;
             p.apk = apk;
@@ -537,6 +739,9 @@ fn note_version(dir: &Path, id: &str, version: &str, format: u64, apk: bool, set
             p.skew = skew;
             p.best_v = best.0;
             p.best_by = best.1;
+            changed = true;
+        }
+        if changed {
             let _ = save_peers(dir, &list);
         }
     }
@@ -1278,20 +1483,64 @@ fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, th
     let their_listen = their_port(&h);
     note_kind(&st.dir, id, &their_kind(&h));
     let (version, format) = their_version(&h);
-    note_version(&st.dir, id, &version, format, false, their_setup(&h), their_skew(&h), their_best(&h));
+    let peer_name = h.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or(their_name);
+    note_version(
+        &st.dir,
+        id,
+        Some(peer_name),
+        &their_app_id(&h),
+        &version,
+        format,
+        false,
+        their_setup(&h),
+        their_skew(&h),
+        their_best(&h),
+    );
     let apk = ui.phone_app().is_some();
     let setup = crate::release::has_setup(&st.dir);
     let (their_compat, their_delta, their_media) = caps(&h);
     if format != crate::app().format && !their_compat {
         // Different data formats, and this device did not say it can keep unknown fields. Nothing is exchanged.
-        c.send(&add(crate::away::attach(&st.dir, json!({"t": "version", "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "compat": 1, "delta": 1, "media": 1}))), &[])?;
+        let head = with_app(crate::away::attach(
+            &st.dir,
+            json!({
+                "t": "version",
+                "v": crate::app().version,
+                "f": crate::app().format,
+                "apk": apk,
+                "setup": setup,
+                "now": now_ms(),
+                "best": best_known(&st.dir),
+                "compat": 1,
+                "delta": 1,
+                "media": 1
+            }),
+        ));
+        c.send(&add(head), &[])?;
         return Err("different version".into());
     }
     let Some(data) = ui.begin(id) else {
         c.send(&json!({"t": "busy"}), &[])?;
         return Err("busy".into());
     };
-    c.send(&add(crate::away::attach(&st.dir, json!({"t": "data", "base": base_fp(&st.dir, id), "v": crate::app().version, "f": crate::app().format, "apk": apk, "setup": setup, "now": now_ms(), "best": best_known(&st.dir), "kind": MY_KIND, "compat": 1, "delta": if their_delta { 1 } else { 0 }, "media": if their_media { 1 } else { 0 }}))), data.as_bytes())?;
+    let head = with_app(crate::away::attach(
+        &st.dir,
+        json!({
+            "t": "data",
+            "base": base_fp(&st.dir, id),
+            "v": crate::app().version,
+            "f": crate::app().format,
+            "apk": apk,
+            "setup": setup,
+            "now": now_ms(),
+            "best": best_known(&st.dir),
+            "kind": MY_KIND,
+            "compat": 1,
+            "delta": if their_delta { 1 } else { 0 },
+            "media": if their_media { 1 } else { 0 }
+        }),
+    ));
+    c.send(&add(head), data.as_bytes())?;
     let (h, merged) = c.recv()?;
     match h.get("t").and_then(Value::as_str) {
         Some("merged") => {}
@@ -1572,7 +1821,7 @@ pub fn pair_at(dir: &Path, keys: &Keys, host: &str, code: &str, my_name: &str) -
 
 pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let (peer, mut c, host) = reach(dir, keys, peer_id, b"SYNC")?;
-    c.send(&with_intros(dir, crate::away::attach(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND, "compat": 1, "delta": 1, "media": 1}))), &[])?;
+    c.send(&with_intros(dir, with_app(crate::away::attach(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND, "compat": 1, "delta": 1, "media": 1})))), &[])?;
     // The PC saves first, which can take a moment.
     let (h, data) = match c.recv() {
         Ok(r) => r,
@@ -1584,7 +1833,18 @@ pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
         crate::away::note_key(dir, &keys.id(), &peer.id, &h);
         let (version, format) = their_version(&h);
         let apk = h.get("apk").and_then(Value::as_bool).unwrap_or(false);
-        note_version(dir, &peer.id, &version, format, apk, their_setup(&h), their_skew(&h), their_best(&h));
+        note_version(
+            dir,
+            &peer.id,
+            h.get("name").and_then(Value::as_str),
+            &their_app_id(&h),
+            &version,
+            format,
+            apk,
+            their_setup(&h),
+            their_skew(&h),
+            their_best(&h),
+        );
         let (compat, _, _) = caps(&h);
         // An older device still refuses a different format. One that says compat will sync and keep unknown fields.
         if format != crate::app().format && !compat {
@@ -2464,6 +2724,85 @@ mod tests {
         assert!(pair(&phone, &k, &t, "x").is_err());
         assert!(peers(&st.dir).is_empty() && peers(&phone).is_empty());
         st.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn peer_list_merges_duplicates_and_drops_stale() {
+        let dir = tmp("peer-merge");
+        let kp = keys(&dir.join("keys")).unwrap();
+        let key = hex(&kp.public);
+        let id = kp.id();
+        let now = now_ms();
+        let stale_ms = 30 * 86_400_000;
+        let dupes = vec![
+            Peer {
+                id: id.clone(),
+                name: "36020962".into(),
+                key: key.clone(),
+                last: 0,
+                version: "0.1.0".into(),
+                format: 1,
+                ..Default::default()
+            },
+            Peer {
+                id: "wrongid".into(),
+                name: "Pixel 9a".into(),
+                key: key.clone(),
+                last: now - 2_000,
+                version: "0.4.1".into(),
+                format: 1,
+                app_id: "fuwa-plan".into(),
+                ..Default::default()
+            },
+            Peer {
+                id: "gone".into(),
+                name: "Ghost".into(),
+                key: hex(&keys(&dir.join("ghost")).unwrap().public),
+                last: now - stale_ms - 5,
+                since: 1,
+                ..Default::default()
+            },
+        ];
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("peers.json"), serde_json::to_vec_pretty(&dupes).unwrap()).unwrap();
+        let list = peers(&dir);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, id);
+        assert_eq!(list[0].version, "0.4.1");
+        assert_eq!(list[0].name, "Pixel 9a");
+    }
+
+    #[test]
+    fn display_name_falls_back_from_raw_ids() {
+        let p = Peer { id: "aabbccddeeff0011".into(), name: "36020962".into(), ..Default::default() };
+        assert_eq!(peer_display_name(&p), "Device 0011");
+        let ok = Peer { id: "aabbccddeeff0011".into(), name: "Pixel 9a".into(), ..Default::default() };
+        assert_eq!(peer_display_name(&ok), "Pixel 9a");
+    }
+
+    #[test]
+    fn remember_replaces_an_old_entry_with_the_same_key() {
+        let dir = tmp("peer-repair");
+        let kp = keys(&dir.join("keys")).unwrap();
+        let t = now_ms();
+        let first = Peer { id: kp.id(), name: "Old name".into(), key: hex(&kp.public), last: t - 10_000, version: "0.1.0".into(), format: 1, ..Default::default() };
+        remember(&dir, first).unwrap();
+        let again = Peer {
+            id: "notcanonical".into(),
+            name: "Pixel 9a".into(),
+            key: hex(&kp.public),
+            last: t,
+            version: "0.4.1".into(),
+            format: 1,
+            app_id: "fuwa-plan".into(),
+            ..Default::default()
+        };
+        remember(&dir, again).unwrap();
+        let list = peers(&dir);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, kp.id());
+        assert_eq!(list[0].version, "0.4.1");
+        assert_eq!(list[0].name, "Pixel 9a");
     }
 
     #[test]
