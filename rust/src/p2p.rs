@@ -1776,6 +1776,10 @@ pub(crate) fn pull_setup(dir: &Path, keys: &Keys, peer_id: &str, mine: &str, pro
 
 /// This PC's address on the local network (the one used to reach other networks; no traffic is sent).
 pub fn lan_ip() -> Option<String> {
+    lan_ip_via_default_route().or_else(lan_ip_from_interfaces)
+}
+
+fn lan_ip_via_default_route() -> Option<String> {
     let s = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
     s.connect(("192.0.2.1", 9)).ok()?;
     let ip = s.local_addr().ok()?.ip();
@@ -1783,6 +1787,55 @@ pub fn lan_ip() -> Option<String> {
         return None;
     }
     Some(ip.to_string())
+}
+
+/// When the UDP default-route trick fails (sandbox without connect, or no route yet), read a
+/// suitable IPv4 from the kernel interface list. Linux desktops and Nix build sandboxes still
+/// expose loopback-free LAN addresses this way.
+#[cfg(unix)]
+fn lan_ip_from_interfaces() -> Option<String> {
+    use std::net::Ipv4Addr;
+    use std::ptr;
+
+    let mut list: *mut libc::ifaddrs = ptr::null_mut();
+    // SAFETY: `list` receives a heap allocation we release with `freeifaddrs` below.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 || list.is_null() {
+        return None;
+    }
+    let mut found: Option<Ipv4Addr> = None;
+    let mut cur = list;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        let flags = ifa.ifa_flags as u32;
+        if flags & libc::IFF_UP as u32 == 0 || flags & libc::IFF_LOOPBACK as u32 != 0 {
+            continue;
+        }
+        let addr = ifa.ifa_addr;
+        if addr.is_null() {
+            continue;
+        }
+        let family = unsafe { (*addr).sa_family as i32 };
+        if family != libc::AF_INET {
+            continue;
+        }
+        let sin = unsafe { &*(addr as *const libc::sockaddr_in) };
+        // `sin_addr.s_addr` is a big-endian IPv4 integer in the `in_addr` layout.
+        let ip = Ipv4Addr::from(sin.sin_addr.s_addr.to_be_bytes());
+        if ip.is_unspecified() || ip.is_loopback() || ip.is_link_local() {
+            continue;
+        }
+        found = Some(ip);
+        break;
+    }
+    // SAFETY: `list` came from `getifaddrs` above.
+    unsafe { libc::freeifaddrs(list) };
+    found.map(|ip| ip.to_string())
+}
+
+#[cfg(not(unix))]
+fn lan_ip_from_interfaces() -> Option<String> {
+    None
 }
 
 fn urlencode(s: &str) -> String {

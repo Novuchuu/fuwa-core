@@ -76,6 +76,32 @@ Run from the **fuwa-core** root unless noted.
 
 **Not in this repo** — each Fuwa app repo typically has scripts such as `tauri dev`, `tauri build`, `tauri android dev/build`, and `build:syncd` (stage `fuwa-syncd` before desktop release). Run those in the app after changing shared code here.
 
+## Nix / Linux
+
+This repo ships a root `flake.nix` (input: `nixpkgs` `nixos-unstable`) for NixOS and Linux desktop builds. Enable flakes (`nix-command` + `flakes` in `nix.conf`).
+
+| Flake output | Attribute | Purpose |
+| --- | --- | --- |
+| Package | `packages.<system>.fuwa-syncd` (also `default`) | Background sync sidecar binary from `rust/` |
+| Check | `checks.<system>.cargo-test` | `cargo test --lib --bins` in the Nix sandbox |
+| Dev shell | `devShells.<system>.default` | Rust (edition 2024), Node 22 + npm, shared Tauri Linux native deps |
+| Lib | `lib.tauriLinuxDeps pkgs` | `webkitgtk_4_1`, `libsoup_3`, `gtk3`, … for app flakes |
+| Lib | `lib.flakeSource` | Filtered repo tree for the sibling `../fuwa-core` layout |
+| Lib | `lib.version` | Crate version string aligned with `package.json` |
+
+Verify locally:
+
+```bash
+nix flake check
+nix build .#fuwa-syncd
+```
+
+**Checks vs CI:** `checks.*.cargo-test` skips ten `p2p` tests that need a routable LAN address for pairing QR codes (Nix builders often have loopback only). GitHub Actions `cargo test --all-targets` still runs the full suite. No tests need a display or the public internet.
+
+**App flakes (phase 2)** should add this repo as an input, for example `inputs.fuwa-core.url = "github:Novuchuu/fuwa-core"` (private repos need `access-tokens` in `nix.settings` or `git+ssh` URLs). During the app build, copy or symlink `${fuwa-core.lib.flakeSource}` next to the app source so existing `path = "../../../fuwa-core/rust"` and `kit.alias['@fuwa/core']` layouts still work. Stage the sidecar from `fuwa-core.packages.${system}.fuwa-syncd` for Tauri `externalBin` (e.g. `fuwa-syncd-<rustc-host-triple>`).
+
+`aarch64-linux` uses the same attribute names; build on an AArch64 machine or add cross-compilation in the app flake later.
+
 ## Release
 
 ### This library (fuwa-core)
