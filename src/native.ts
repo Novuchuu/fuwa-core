@@ -235,6 +235,8 @@ export interface SyncPeer {
   last: number;
   version: string;
   format: number;
+  /** Fuwa app slug last reported by this device (`fuwa-plan`, …). */
+  app_id?: string;
   apk: boolean;
   /** Its clock against this device's at the last sync, in seconds (0 when unknown). */
   skew?: number;
@@ -259,6 +261,8 @@ export const canSync = (): boolean => inApp();
 const msg = (e: unknown, fallback: string) => new Error(typeof e === 'string' ? e : fallback);
 const okVersion = (v: unknown) => (/^[0-9A-Za-z.-]{1,24}$/.test(String(v ?? '')) ? String(v) : '');
 
+const okSlug = (v: unknown) => (/^[0-9A-Za-z-]{1,40}$/.test(String(v ?? '')) ? String(v) : '');
+
 export async function syncPeers(): Promise<SyncPeer[]> {
   if (!canSync()) return [];
   try {
@@ -269,6 +273,7 @@ export async function syncPeers(): Promise<SyncPeer[]> {
       last: Number(p.last) || 0,
       version: okVersion(p.version),
       format: Number(p.format) || 0,
+      app_id: okSlug(p.app_id),
       apk: p.apk === true,
       skew: Number.isFinite(Number(p.skew)) ? Math.trunc(Number(p.skew)) : 0,
       best_v: okVersion(p.best_v),
@@ -283,11 +288,12 @@ export async function syncPeers(): Promise<SyncPeer[]> {
 }
 
 /** This device's app version and synced-data format (null outside the app). */
-export async function syncMe(): Promise<{ version: string; format: number } | null> {
+export async function syncMe(): Promise<{ version: string; format: number; app_id?: string } | null> {
   if (!canSync()) return null;
   try {
-    const m = await invoke<{ version: string; format: number }>('sync_me');
-    return { version: String(m.version), format: Number(m.format) || 1 };
+    const m = await invoke<{ version: string; format: number; app_id?: string }>('sync_me');
+    const app_id = okSlug(m.app_id);
+    return { version: String(m.version), format: Number(m.format) || 1, ...(app_id ? { app_id } : {}) };
   } catch {
     return null;
   }

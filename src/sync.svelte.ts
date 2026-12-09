@@ -55,6 +55,8 @@ import { buildDelta, canonicalJson, retainUnknown, sha256Text } from './delta';
 export interface SyncAdapter<D> {
   /** The app's name, for messages ("Allow Fuwa Plan to install updates…"). */
   appName: string;
+  /** Fuwa app slug (`fuwa-plan`). Fallback when `sync_me` does not return `app_id` yet. */
+  appSlug?: string;
   /** The part of this device's data that syncs, as plain data. */
   synced(): D;
   /** Data from another device (JSON text), checked and cleaned like a backup. Throws if it isn't usable. */
@@ -77,8 +79,8 @@ export interface SyncState {
   msg: string;
   /** Another device asking to pair, waiting for an answer. */
   ask: { id: string; name: string } | null;
-  /** This device's app version and data format. */
-  me: { version: string; format: number };
+  /** This device's app version, data format, and app slug (for version notices). */
+  me: { version: string; format: number; app_id?: string };
   /** What the last sync brought to this device, and from which device. */
   came: { from: string; text: string; at: number } | null;
   /** Phone: "Update from the PC" under way or just done. */
@@ -189,8 +191,12 @@ export function createSync<D>(a: SyncAdapter<D>) {
   async function refreshPeers(): Promise<void> {
     if (!meLoaded) {
       const m = await syncMe();
-      if (m) sync.me = m;
+      if (m) {
+        sync.me = { ...m, app_id: m.app_id || a.appSlug };
+      }
       meLoaded = !!m;
+    } else if (!sync.me.app_id && a.appSlug) {
+      sync.me = { ...sync.me, app_id: a.appSlug };
     }
     sync.peers = await syncPeers();
     if (onDesktopApp()) {

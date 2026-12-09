@@ -82,6 +82,11 @@ pub fn configure(info: AppInfo) {
     let _ = APP.set(info);
 }
 
+/// Version, format, and app slug for the Sync page. Apps can return this from `sync_me`.
+pub fn sync_me_info() -> serde_json::Value {
+    p2p::sync_me_info()
+}
+
 /// This app's details (a test app if `configure` was never called, as in this crate's own tests).
 pub fn app() -> &'static AppInfo {
     APP.get_or_init(|| AppInfo {

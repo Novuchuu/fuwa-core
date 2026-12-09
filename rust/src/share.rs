@@ -164,7 +164,7 @@ mod tests {
         let second = adopt_keys(&note, &root).unwrap();
         assert_eq!(first.public, second.public);
         let friend = p2p::keys(&tmp("friend")).unwrap();
-        p2p::remember(&plan, Peer { id: friend.id(), name: "Phone".into(), key: friend.id(), since: 1, ..Peer::default() }).unwrap();
+        p2p::remember(&plan, Peer { id: friend.id(), name: "Phone".into(), key: p2p::hex(&friend.public), since: 1, ..Peer::default() }).unwrap();
         share_peers(&plan, &root).unwrap();
         share_peers(&note, &root).unwrap();
         assert!(p2p::peers(&note).iter().any(|p| p.id == friend.id()));
