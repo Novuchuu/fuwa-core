@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 pub mod away;
 pub mod backup;
+pub(crate) mod lan;
 pub(crate) mod docmerge;
 pub mod mcp;
 pub mod mine;

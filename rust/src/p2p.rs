@@ -1282,9 +1282,35 @@ pub fn host_state(dir: PathBuf, media: PathBuf, name: String) -> Arc<HostState> 
     Arc::new(HostState { dir, media, name: Mutex::new(name), port: AtomicU16::new(0), pairing: Mutex::new(None), stop: AtomicBool::new(false) })
 }
 
+const LISTEN_BIND_TRIES: u32 = 8;
+const LISTEN_BIND_WAIT: Duration = Duration::from_millis(250);
+
+fn bind_listen_port(port: u16) -> Res<TcpListener> {
+    use std::io::ErrorKind::AddrInUse;
+    for attempt in 0..LISTEN_BIND_TRIES {
+        match TcpListener::bind(("0.0.0.0", port)) {
+            Ok(l) => return Ok(l),
+            Err(e) if e.kind() == AddrInUse && attempt + 1 < LISTEN_BIND_TRIES => {
+                std::thread::sleep(LISTEN_BIND_WAIT);
+            }
+            Err(e) if e.kind() == AddrInUse => {
+                return Err(format!(
+                    "Port {port} is already in use (another program or Fuwa app). Close it and try pairing again."
+                ));
+            }
+            Err(e) => return Err(err(e)),
+        }
+    }
+    Err(format!("Port {port} is already in use (another program or Fuwa app). Close it and try pairing again."))
+}
+
 /// Listen for paired devices (and pairings while a code is showing). Returns the port actually used.
 pub fn listen(state: Arc<HostState>, ui: Arc<dyn Host>, keys: Keys, port: u16) -> Res<u16> {
-    let listener = TcpListener::bind(("0.0.0.0", port)).or_else(|_| TcpListener::bind(("0.0.0.0", 0))).map_err(err)?;
+    let listener = if port == 0 {
+        TcpListener::bind(("0.0.0.0", 0)).map_err(err)?
+    } else {
+        bind_listen_port(port)?
+    };
     let port = listener.local_addr().map_err(err)?.port();
     state.port.store(port, Ordering::Relaxed);
     LISTEN_PORT.store(port, Ordering::Relaxed);
@@ -1323,7 +1349,7 @@ pub fn answer_discovery(state: Arc<HostState>, id: String, port: u16) -> Res<()>
 fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()> {
     s.set_read_timeout(Some(IO_TIMEOUT)).map_err(err)?;
     let peer_ip = match s.peer_addr() {
-        Ok(a) if is_local(a.ip()) => a.ip().to_string(),
+        Ok(a) if accepts_peer_ip(a.ip()) => a.ip().to_string(),
         _ => return Err("That connection isn't on this network.".into()),
     };
     let mode = read_frame(&mut s, 16)?;
@@ -1703,14 +1729,32 @@ pub fn pair(dir: &Path, keys: &Keys, t: &Target, my_name: &str) -> Res<Peer> {
 }
 
 /// Ask the local network for a Fuwa Focus PC that `want(id, pairing)` accepts. Returns its address, port and id.
+fn probe_discovery(sock: &UdpSocket, port: u16) {
+    let addrs = crate::lan::lan_ipv4_list_for_discovery();
+    let targets = crate::lan::discovery_broadcasts(&addrs);
+    let _ = sock.set_broadcast(true);
+    for b in &targets {
+        let _ = sock.send_to(b"FUWA?1", (*b, port));
+    }
+    for (ip, _) in &addrs {
+        if let Ok(per) = UdpSocket::bind((*ip, 0)) {
+            let _ = per.set_broadcast(true);
+            for b in &targets {
+                let _ = per.send_to(b"FUWA?1", (*b, port));
+            }
+        }
+    }
+}
+
 fn ask_network(want: impl Fn(&str, bool) -> bool) -> Option<(String, u16, String)> {
     let sock = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
     sock.set_broadcast(true).ok()?;
     sock.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
     let until = Instant::now() + Duration::from_millis(1600);
     let mut buf = [0u8; 128];
+    let disc = crate::app().discovery_port;
     while Instant::now() < until {
-        let _ = sock.send_to(b"FUWA?1", ("255.255.255.255", crate::app().discovery_port));
+        probe_discovery(&sock, disc);
         while let Ok((n, from)) = sock.recv_from(&mut buf) {
             if !is_local(from.ip()) {
                 continue;
@@ -2036,7 +2080,14 @@ pub(crate) fn pull_setup(dir: &Path, keys: &Keys, peer_id: &str, mine: &str, pro
 
 /// This PC's address on the local network (the one used to reach other networks; no traffic is sent).
 pub fn lan_ip() -> Option<String> {
-    lan_ip_via_default_route().or_else(lan_ip_from_interfaces)
+    if let Some(s) = lan_ip_via_default_route() {
+        if let Ok(ip) = s.parse() {
+            if crate::lan::is_preferred_lan(ip) {
+                return Some(s);
+            }
+        }
+    }
+    crate::lan::best_lan_ipv4().map(|ip| ip.to_string())
 }
 
 fn lan_ip_via_default_route() -> Option<String> {
@@ -2049,53 +2100,10 @@ fn lan_ip_via_default_route() -> Option<String> {
     Some(ip.to_string())
 }
 
-/// When the UDP default-route trick fails (sandbox without connect, or no route yet), read a
-/// suitable IPv4 from the kernel interface list. Linux desktops and Nix build sandboxes still
-/// expose loopback-free LAN addresses this way.
-#[cfg(unix)]
-fn lan_ip_from_interfaces() -> Option<String> {
-    use std::net::Ipv4Addr;
-    use std::ptr;
-
-    let mut list: *mut libc::ifaddrs = ptr::null_mut();
-    // SAFETY: `list` receives a heap allocation we release with `freeifaddrs` below.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 || list.is_null() {
-        return None;
-    }
-    let mut found: Option<Ipv4Addr> = None;
-    let mut cur = list;
-    while !cur.is_null() {
-        let ifa = unsafe { &*cur };
-        cur = ifa.ifa_next;
-        let flags = ifa.ifa_flags as u32;
-        if flags & libc::IFF_UP as u32 == 0 || flags & libc::IFF_LOOPBACK as u32 != 0 {
-            continue;
-        }
-        let addr = ifa.ifa_addr;
-        if addr.is_null() {
-            continue;
-        }
-        let family = unsafe { (*addr).sa_family as i32 };
-        if family != libc::AF_INET {
-            continue;
-        }
-        let sin = unsafe { &*(addr as *const libc::sockaddr_in) };
-        // `sin_addr.s_addr` is a big-endian IPv4 integer in the `in_addr` layout.
-        let ip = Ipv4Addr::from(sin.sin_addr.s_addr.to_be_bytes());
-        if ip.is_unspecified() || ip.is_loopback() || ip.is_link_local() {
-            continue;
-        }
-        found = Some(ip);
-        break;
-    }
-    // SAFETY: `list` came from `getifaddrs` above.
-    unsafe { libc::freeifaddrs(list) };
-    found.map(|ip| ip.to_string())
-}
-
-#[cfg(not(unix))]
-fn lan_ip_from_interfaces() -> Option<String> {
-    None
+/// Whether an incoming peer address should be served. Only internet-routable addresses are refused;
+/// different private subnets on the same home router are allowed.
+pub fn accepts_peer_ip(ip: std::net::IpAddr) -> bool {
+    is_local(ip)
 }
 
 fn urlencode(s: &str) -> String {
@@ -2616,6 +2624,14 @@ mod tests {
         let g = gone(&dir);
         assert_eq!(g.len(), 1);
         assert!(g[0].at <= now_ms() + 86_400_000);
+    }
+
+    #[test]
+    fn peer_addresses_on_different_private_subnets_are_accepted() {
+        use std::net::IpAddr;
+        assert!(accepts_peer_ip(IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 50))));
+        assert!(accepts_peer_ip(IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 12))));
+        assert!(!accepts_peer_ip(IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8))));
     }
 
     #[test]

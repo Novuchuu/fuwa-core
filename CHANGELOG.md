@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- LAN sync on Linux PCs with Docker, libvirt, or Tailscale no longer puts a virtual bridge address in the
+  pairing QR code. Discovery probes are sent on each real interface and subnet, sync listens on the app's
+  fixed port (with a clear error if that port is taken), and paired devices on different private subnets are
+  still accepted when the connection is reachable.
 - Paired-device version notices only compare devices running the same Fuwa app. Sync hello messages now
   include the app slug; peers without an app id no longer trigger update prompts.
 - The paired-device list is deduplicated by public key on load and when re-pairing, stale entries age out after
