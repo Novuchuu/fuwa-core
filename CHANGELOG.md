@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.12.0 (15 December 2026)
+
+- Hub command inbox: atomic JSON commands under `<data_home>/fuwa/inbox/<app>/`, shared `today/<app>.json`
+  summaries, Rust helpers (`fuwa_core::hub`), TypeScript validate/dispatch (`@fuwa/core/hub`), and
+  `ui/HubCommandsSettings.svelte` (per-app opt-out, default on).
 - Linux background sync: `syncd::apply_linux_systemd_user` installs a systemd user service and timer for
   `fuwa-syncd`, removed when `pairing/background.json` opts out. The flake exports `homeManagerModules.fuwa-syncd`.
 

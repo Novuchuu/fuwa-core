@@ -54,7 +54,7 @@ Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa app
 | Focus | `app.fuwafocus` | http://localhost:1420 | 47321 | 47322 |
 | Plan | `com.novuchuu.fuwaplan` | http://localhost:1430 | 47323 | 47324 |
 | Dev | `app.fuwadev` | http://localhost:1440 | none | none |
-| Hub | `app.fuwahub` | http://localhost:1450 | none | none |
+| Hub | `com.novuchuu.fuwahub` | http://localhost:1450 | none | none |
 | Note | `app.fuwanote` | http://localhost:1460 | 47331 | 47332 |
 | Cards | `app.fuwacards` | http://localhost:1470 | 47325 | 47326 |
 
@@ -218,6 +218,52 @@ Update, and it is not run silently. Download release is separate: it fetches tha
 `https://github.com/Novuchuu/<repo>/releases/` and checks it the same way. Each app sets the public key with
 `fuwa_core::release::set_pubkey` (an Ed25519 minisign key, `minisign -G -E`). The private key is not in this
 repo. The commands each app adds are in the pull request for 0.5.0.
+
+## Hub commands (local inbox)
+
+Fuwa Hub adds or edits items by dropping small JSON files in `<data_home>/fuwa/inbox/<app>/` (apps:
+`focus`, `plan`, `note`, `cards`). Each app polls while open, applies through its page store, deletes the file,
+and refreshes `<data_home>/fuwa/today/<app>.json` for the Hub dashboard. No network, ports, or tokens.
+
+Thin Tauri commands (include in `generate_handler`):
+
+```rust
+#[tauri::command]
+fn hub_write_command(app: String, name: String, json: String) -> Result<(), String> {
+    fuwa_core::hub::write_command(&app, &name, &json)
+}
+#[tauri::command]
+fn hub_inbox_list(app: String) -> Result<Vec<fuwa_core::hub::InboxFile>, String> {
+    fuwa_core::hub::inbox_list(&app)
+}
+#[tauri::command]
+fn hub_inbox_delete(app: String, name: String) -> Result<(), String> {
+    fuwa_core::hub::inbox_delete(&app, &name)
+}
+#[tauri::command]
+fn hub_inbox_reject(app: String, name: String, body: String, err: String) -> Result<(), String> {
+    fuwa_core::hub::inbox_reject(&app, &name, &body, &err)
+}
+#[tauri::command]
+fn hub_read_today(app: String) -> Result<Option<String>, String> {
+    fuwa_core::hub::read_today(&app)
+}
+#[tauri::command]
+fn hub_write_today(app: String, json: String) -> Result<(), String> {
+    fuwa_core::hub::write_today(&app, &json)
+}
+#[tauri::command]
+fn hub_commands_enabled(app: tauri::AppHandle) -> bool {
+    app.path().app_data_dir().ok().map(|d| fuwa_core::hub::hub_commands_enabled(&d)).unwrap_or(true)
+}
+#[tauri::command]
+fn hub_set_commands_enabled(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fuwa_core::hub::set_hub_commands_enabled(&dir, on)
+}
+```
+
+Page: `startHubInbox` from `@fuwa/core/hub` with per-entity handlers; Hub side: `writeHubCommand`.
 
 ## Experimental MCP
 

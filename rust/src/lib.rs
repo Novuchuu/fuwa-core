@@ -4,6 +4,7 @@
 //! - `backup`: one backup file a day on the desktop, newest 14 kept.
 //! - `mine`: people's own pictures and sounds, kept as files.
 //! - `p2p`: pairing and syncing with another device on the same Wi-Fi (Noise + SPAKE2, no server).
+//! - `hub`: Hub command inbox and shared `today.json` summaries for the desktop Hub.
 //!
 //! Each app calls [`configure`] once at start with its own name, version, data format and ports, so two Fuwa
 //! apps on one computer never answer each other's sync. [`syncd::run`] is the quiet Windows helper: one pass
@@ -13,6 +14,7 @@ use std::sync::OnceLock;
 
 pub mod away;
 pub mod backup;
+pub mod hub;
 pub(crate) mod lan;
 pub(crate) mod docmerge;
 pub mod mcp;
