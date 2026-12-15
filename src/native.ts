@@ -737,3 +737,22 @@ export async function hubSetCommandsEnabled(on: boolean): Promise<'ok' | 'missin
     return 'missing';
   }
 }
+
+export async function hubSeenIds(): Promise<string[]> {
+  if (!inApp()) return [];
+  try {
+    const list = await invoke<string[]>('hub_seen_ids');
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function hubSeenAdd(id: string): Promise<void> {
+  if (!inApp() || !id) return;
+  try {
+    await invoke('hub_seen_add', { id });
+  } catch {
+    /* best effort */
+  }
+}

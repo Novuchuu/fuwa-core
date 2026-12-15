@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.12.1 (15 December 2026)
+
+- Hub inbox idempotency: processed command ids live in the app's `hub-seen.json` (atomic, last 500), not WebView storage.
+
 ## 0.12.0 (15 December 2026)
 
 - Hub command inbox: atomic JSON commands under `<data_home>/fuwa/inbox/<app>/`, shared `today/<app>.json`

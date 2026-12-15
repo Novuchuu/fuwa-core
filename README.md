@@ -261,6 +261,19 @@ fn hub_set_commands_enabled(app: tauri::AppHandle, on: bool) -> Result<(), Strin
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     fuwa_core::hub::set_hub_commands_enabled(&dir, on)
 }
+#[tauri::command]
+fn hub_seen_ids(app: tauri::AppHandle) -> Vec<String> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|d| fuwa_core::hub::hub_seen_ids(&d))
+        .unwrap_or_default()
+}
+#[tauri::command]
+fn hub_seen_add(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fuwa_core::hub::hub_seen_remember(&dir, &id)
+}
 ```
 
 Page: `startHubInbox` from `@fuwa/core/hub` with per-entity handlers; Hub side: `writeHubCommand`.
