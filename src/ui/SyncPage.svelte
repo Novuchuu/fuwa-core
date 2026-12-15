@@ -51,6 +51,8 @@
     const v = s.versionState(p);
     if (v === 'update-me') return 'Newer version · sync paused';
     if (v === 'update-them') return `Has ${p.version} · waiting for it to update`;
+    const extra = s.peerStatus?.(p);
+    if (extra) return extra;
     return ago(p.last);
   }
 
