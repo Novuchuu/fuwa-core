@@ -69,6 +69,8 @@ export interface SyncAdapter<D> {
   onChange(f: () => void): () => void;
   /** A short line about what a sync brought ("2 new items"), or '' for nothing worth saying. */
   describe?(before: D, after: D): string;
+  /** Optional per-peer status under the name on the Sync page (e.g. first-sync waiting). */
+  peerStatus?: (peer: SyncPeer) => string | undefined;
 }
 
 export interface SyncState {
@@ -583,7 +585,8 @@ export function createSync<D>(a: SyncAdapter<D>) {
     updateFromPhone,
     downloadRelease,
     saveInstallerForPc,
-    versionState: (p: SyncPeer) => versionState(p, sync.me)
+    versionState: (p: SyncPeer) => versionState(p, sync.me),
+    peerStatus: a.peerStatus
   };
 }
 
