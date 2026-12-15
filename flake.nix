@@ -58,7 +58,7 @@
       ];
 
     in
-    flake-utils.lib.eachSystem systems (system:
+    (flake-utils.lib.eachSystem systems (system:
       let
         pkgs = import nixpkgs {
           inherit system;
@@ -131,5 +131,8 @@
             echo "fuwa-core dev shell (Rust, npm, Tauri Linux native deps)"
           '';
         };
-      });
+      }))
+    // {
+      homeManagerModules.fuwa-syncd = import ./nix/modules/fuwa-syncd-user.nix;
+    };
 }
