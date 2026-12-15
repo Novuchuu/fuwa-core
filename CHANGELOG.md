@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Background sync defaults on for computers that already have paired devices. A missing `background.json` counts
+  as on; `{"on":false}` is an explicit opt-out and stays off. Apps call `share::ensure_background_default` at
+  startup and after pairing so Windows startup entries and Android alarms match the switch.
 - LAN sync on Linux PCs with Docker, libvirt, or Tailscale no longer puts a virtual bridge address in the
   pairing QR code. Discovery probes are sent on each real interface and subnet, sync listens on the app's
   fixed port (with a clear error if that port is taken), and paired devices on different private subnets are
