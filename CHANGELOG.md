@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.3 (15 December 2026)
+
 - Background sync defaults on for computers that already have paired devices. A missing `background.json` counts
   as on; `{"on":false}` is an explicit opt-out and stays off. Apps call `share::ensure_background_default` at
   startup and after pairing so Windows startup entries and Android alarms match the switch.
@@ -14,6 +16,7 @@
 - The paired-device list is deduplicated by public key on load and when re-pairing, stale entries age out after
   30 days, versions refresh on each contact, and raw ids fall back to readable names like “Device ABCD”.
 - `p2p::sync_me_info()` returns `version`, `format`, and `app_id` for the `sync_me` command.
+- Sync audit notes for December 2026 (`docs/sync-audit-2026-12-15.md`).
 
 ## 0.11.1 (6 December 2026)
 - Android background sync can be called from Rust. `setEnabled`, `due` and `clearDue` are static methods. A Kotlin object method that is not static is invisible to that call, and the app closed as soon as it opened.
