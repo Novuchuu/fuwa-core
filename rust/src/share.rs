@@ -106,7 +106,8 @@ pub fn pull_bundle(shared_root: &Path, into: &Path) -> Result<Vec<String>, Strin
 
 const BG_NAME: &str = "background.json";
 
-/// Background sync is off until someone turns it on. The flag stays in the shared folder, not in an app.
+/// Background sync defaults on when this computer already has paired devices and nobody opted out.
+/// The flag stays in the shared folder, not in an app.
 pub fn set_background(shared_root: &Path, on: bool) -> Result<(), String> {
     let path = shared_pairing(shared_root).join(BG_NAME);
     if let Some(parent) = path.parent() {
@@ -116,8 +117,34 @@ pub fn set_background(shared_root: &Path, on: bool) -> Result<(), String> {
     std::fs::write(&path, body).map_err(|e| e.to_string())
 }
 
+fn background_file_state(shared_root: &Path) -> Option<bool> {
+    let raw = std::fs::read_to_string(shared_pairing(shared_root).join(BG_NAME)).ok()?;
+    if raw.contains("\"on\":false") {
+        return Some(false);
+    }
+    if raw.contains("\"on\":true") {
+        return Some(true);
+    }
+    None
+}
+
+/// True when the shared switch is on, or when it was never set and this computer has paired devices.
 pub fn background_enabled(shared_root: &Path) -> bool {
-    std::fs::read_to_string(shared_pairing(shared_root).join(BG_NAME)).ok().is_some_and(|s| s.contains("\"on\":true"))
+    match background_file_state(shared_root) {
+        Some(on) => on,
+        None => !p2p::peers(&shared_pairing(shared_root)).is_empty(),
+    }
+}
+
+/// Persists the default when there are paired devices and no explicit choice yet. Respects `{"on":false}`.
+pub fn ensure_background_default(shared_root: &Path) -> Result<(), String> {
+    if background_file_state(shared_root).is_some() {
+        return Ok(());
+    }
+    if p2p::peers(&shared_pairing(shared_root)).is_empty() {
+        return Ok(());
+    }
+    set_background(shared_root, true)
 }
 
 /// The line a Windows startup entry would run. Empty when background sync is off, so nothing is registered.
@@ -171,10 +198,17 @@ mod tests {
     }
 
     #[test]
-    fn background_sync_stays_off_until_it_is_turned_on_and_a_bundle_copies() {
+    fn background_defaults_on_with_peers_respects_opt_out_and_a_bundle_copies() {
         let root = tmp("bg");
         assert!(!background_enabled(&root));
         assert!(windows_startup_line(&root, Path::new("Fuwa.exe")).is_empty());
+        let friend = p2p::keys(&tmp("friend")).unwrap();
+        p2p::remember(&shared_pairing(&root), Peer { id: friend.id(), name: "Phone".into(), key: p2p::hex(&friend.public), since: 1, ..Peer::default() }).unwrap();
+        assert!(background_enabled(&root));
+        ensure_background_default(&root).unwrap();
+        assert!(shared_pairing(&root).join(BG_NAME).is_file());
+        set_background(&root, false).unwrap();
+        assert!(!background_enabled(&root));
         set_background(&root, true).unwrap();
         assert!(background_enabled(&root));
         assert!(windows_startup_line(&root, Path::new("Fuwa.exe")).contains("--fuwa-background"));

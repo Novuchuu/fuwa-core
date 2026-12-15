@@ -93,7 +93,7 @@ export interface SyncState {
   check: { from: string; at: number } | null;
   /** Recent syncs, kept on this device. Not part of the synced document. */
   history: SyncNote[];
-  /** Background sync. Off until this device turns it on. */
+  /** Background sync. On by default when this computer has paired devices. */
   background: boolean;
   /** Why the background switch could not change, or a short reminder. */
   backgroundNote: string;

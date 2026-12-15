@@ -272,7 +272,7 @@
       {/each}
     </div>
 
-    <label class="card toggle"><span><b>Sync in the background</b><small>Off unless you turn it on. No notification, and only with devices you already paired.</small></span><input type="checkbox" checked={sync.background} onchange={(e) => s.setBackground(e.currentTarget.checked)} /></label>
+    <label class="card toggle"><span><b>Sync in the background</b><small>On when you have paired devices. No notification, and only with devices you already paired.</small></span><input type="checkbox" checked={sync.background} onchange={(e) => s.setBackground(e.currentTarget.checked)} /></label>
     {#if sync.backgroundNote}<p class="sub note">{sync.backgroundNote}</p>{/if}
 
     <div class="card padded">
