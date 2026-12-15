@@ -11,7 +11,7 @@
       # aarch64-linux can use the same outputs when evaluated on an AArch64 host (phase 2 apps).
       systems = [ "x86_64-linux" ];
 
-      version = "0.11.1";
+      version = "0.11.3";
 
       lib = (import nixpkgs { system = "x86_64-linux"; }).lib;
 
