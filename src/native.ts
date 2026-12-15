@@ -656,3 +656,84 @@ export async function mcpLog(): Promise<McpLogEntry[]> {
     return [];
   }
 }
+
+/* ---------- Hub command inbox (local files under shared fuwa/) ---------- */
+
+export type HubInboxFile = { name: string; body: string };
+
+export async function hubWriteCommand(app: string, name: string, json: string): Promise<boolean> {
+  if (!onDesktopApp()) return false;
+  try {
+    await invoke('hub_write_command', { app, name, json });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function hubInboxList(app: string): Promise<HubInboxFile[]> {
+  if (!onDesktopApp()) return [];
+  try {
+    const list = await invoke<HubInboxFile[]>('hub_inbox_list', { app });
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function hubInboxDelete(app: string, name: string): Promise<void> {
+  if (!onDesktopApp()) return;
+  try {
+    await invoke('hub_inbox_delete', { app, name });
+  } catch {
+    /* gone */
+  }
+}
+
+export async function hubInboxReject(app: string, name: string, body: string, err: string): Promise<void> {
+  if (!onDesktopApp()) return;
+  try {
+    await invoke('hub_inbox_reject', { app, name, body, err });
+  } catch {
+    /* best effort */
+  }
+}
+
+export async function hubReadToday(app: string): Promise<string | null> {
+  if (!onDesktopApp()) return null;
+  try {
+    const text = await invoke<string | null>('hub_read_today', { app });
+    return typeof text === 'string' ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function hubWriteToday(app: string, json: string): Promise<boolean> {
+  if (!onDesktopApp()) return false;
+  try {
+    await invoke('hub_write_today', { app, json });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function hubCommandsEnabled(): Promise<boolean> {
+  if (!onDesktopApp()) return false;
+  try {
+    return (await invoke<boolean>('hub_commands_enabled')) === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function hubSetCommandsEnabled(on: boolean): Promise<'ok' | 'missing'> {
+  if (!onDesktopApp()) return 'missing';
+  try {
+    await invoke('hub_set_commands_enabled', { on });
+    return 'ok';
+  } catch {
+    return 'missing';
+  }
+}

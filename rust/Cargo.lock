@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "fuwa-core"
-version = "0.11.3"
+version = "0.12.0"
 dependencies = [
  "base64",
  "blake2",
