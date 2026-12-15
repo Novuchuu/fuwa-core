@@ -150,6 +150,36 @@ if let Ok(exe) = std::env::current_exe() {
 }
 ```
 
+**Linux (systemd user timer).** On Linux desktop builds, call [`syncd::apply_linux_systemd_user`](rust/src/syncd.rs) from the same places as the Windows helper (startup and after the background toggle). It writes `~/.config/systemd/user/fuwa-syncd-<slug>.{service,timer}`, reloads systemd, and enables the timer when background sync is on (`pairing/background.json` missing counts as on; `{"on":false}` removes the units). Each tick runs one `fuwa-syncd` pass; when the switch is off, [`run`](rust/src/syncd.rs) exits without reading app data. Prefer `fuwa-syncd` beside the app binary, same as Windows.
+
+```rust
+#[cfg(target_os = "linux")]
+if let Ok(exe) = std::env::current_exe() {
+    let syncd = exe.parent().map(|d| d.join(fuwa_core::syncd::helper_name())).filter(|p| p.is_file()).unwrap_or(exe);
+    let _ = fuwa_core::syncd::apply_linux_systemd_user(
+        &root,
+        &syncd,
+        fuwa_core::app().slug,
+        fuwa_core::syncd::LINUX_DEFAULT_INTERVAL_SECS,
+    );
+}
+```
+
+Log in with **lingering** enabled (`loginctl enable-linger $USER`) so user timers run after logout, when you want background sync without keeping a session open.
+
+**NixOS / home-manager.** This flake exports `homeManagerModules.fuwa-syncd`. Import it and set `programs.fuwa.backgroundSync` with the app's `fuwa-syncd` package:
+
+```nix
+imports = [ inputs.fuwa-core.homeManagerModules.fuwa-syncd ];
+
+programs.fuwa.backgroundSync = {
+  enable = true;
+  package = inputs.fuwa-core.packages.${pkgs.system}.fuwa-syncd; # app flakes substitute their own build
+  appId = "fuwa-plan";
+  interval = "30min";
+};
+```
+
 Handle the flag before any window exists, with the same `run` call. Otherwise the fallback only leaves a wake file and nothing syncs until the next launch.
 
 ```rust

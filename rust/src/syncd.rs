@@ -497,6 +497,110 @@ fn write_run_value(_name: &str, _line: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Default interval between Linux user-timer runs (matches Android inexact alarm).
+pub const LINUX_DEFAULT_INTERVAL_SECS: u64 = 30 * 60;
+
+/// Systemd user unit basename (`fuwa-syncd-<slug>`), shared with the Windows Run value name.
+pub fn linux_unit_basename(app_id: &str) -> String {
+    startup_value_name(app_id)
+}
+
+/// Contents of a `systemd --user` oneshot service that runs one `fuwa-syncd` pass.
+pub fn linux_systemd_service_unit(syncd_exe: &Path, app_id: &str) -> String {
+    let exec = quote_path(syncd_exe);
+    format!(
+        "[Unit]\nDescription=Fuwa quiet sync ({app_id})\n\n[Service]\nType=oneshot\nExecStart={exec}\n"
+    )
+}
+
+/// Contents of a `systemd --user` timer that triggers [`linux_systemd_service_unit`].
+pub fn linux_systemd_timer_unit(app_id: &str, interval_secs: u64) -> String {
+    let unit = linux_unit_basename(app_id);
+    let every = linux_systemd_interval(interval_secs);
+    format!(
+        "[Unit]\nDescription=Schedule Fuwa quiet sync ({app_id})\n\n[Timer]\nUnit={unit}.service\nOnBootSec=5min\nOnUnitActiveSec={every}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+    )
+}
+
+fn linux_systemd_interval(secs: u64) -> String {
+    if secs % 60 == 0 && secs / 60 >= 1 {
+        format!("{}min", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn systemd_user_unit_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or_else(|| "No home folder.".to_string())?;
+    Ok(PathBuf::from(home).join(".config/systemd/user"))
+}
+
+#[cfg(target_os = "linux")]
+fn run_systemctl_user(args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err = err.trim();
+        if err.is_empty() {
+            Err("Couldn't update the systemd user timer.".into())
+        } else {
+            Err(err.chars().take(160).collect())
+        }
+    }
+}
+
+/// Install or remove the user timer for `fuwa-syncd`. When background sync is off (`pairing/background.json`
+/// `{"on":false}` or peers missing), units are removed and the timer is stopped.
+#[cfg(target_os = "linux")]
+pub fn apply_linux_systemd_user(
+    shared_root: &Path,
+    syncd_exe: &Path,
+    app_id: &str,
+    interval_secs: u64,
+) -> Result<(), String> {
+    let dir = systemd_user_unit_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let base = linux_unit_basename(app_id);
+    let service_path = dir.join(format!("{base}.service"));
+    let timer_path = dir.join(format!("{base}.timer"));
+    if !crate::share::background_enabled(shared_root) {
+        let _ = run_systemctl_user(&["disable", "--now", &format!("{base}.timer")]);
+        let _ = std::fs::remove_file(&service_path);
+        let _ = std::fs::remove_file(&timer_path);
+        let _ = run_systemctl_user(&["daemon-reload"]);
+        return Ok(());
+    }
+    std::fs::write(
+        &service_path,
+        linux_systemd_service_unit(syncd_exe, app_id),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &timer_path,
+        linux_systemd_timer_unit(app_id, interval_secs),
+    )
+    .map_err(|e| e.to_string())?;
+    run_systemctl_user(&["daemon-reload"])?;
+    run_systemctl_user(&["enable", "--now", &format!("{base}.timer")])
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn apply_linux_systemd_user(
+    _shared_root: &Path,
+    _syncd_exe: &Path,
+    _app_id: &str,
+    _interval_secs: u64,
+) -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +682,18 @@ mod tests {
             startup_plan(&root, Path::new("C:\\Fuwa\\Fuwa Plan.exe")),
             StartupPlan::Remove
         ));
+    }
+
+    #[test]
+    fn linux_systemd_units_name_the_app_and_use_the_sidecar() {
+        let syncd = Path::new("/opt/fuwa/bin/fuwa-syncd");
+        let svc = linux_systemd_service_unit(syncd, "fuwa-note");
+        assert!(svc.contains("ExecStart=\"/opt/fuwa/bin/fuwa-syncd\""));
+        assert!(svc.contains("fuwa-note"));
+        let timer = linux_systemd_timer_unit("fuwa-note", LINUX_DEFAULT_INTERVAL_SECS);
+        assert!(timer.contains("Unit=fuwa-syncd-fuwa-note.service"));
+        assert!(timer.contains("OnUnitActiveSec=30min"));
+        assert_eq!(linux_unit_basename("fuwa plan!"), "fuwa-syncd-fuwaplan");
     }
 
     #[test]

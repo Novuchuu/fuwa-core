@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Linux background sync: `syncd::apply_linux_systemd_user` installs a systemd user service and timer for
+  `fuwa-syncd`, removed when `pairing/background.json` opts out. The flake exports `homeManagerModules.fuwa-syncd`.
+
 ## 0.11.3 (15 December 2026)
 
 - Background sync defaults on for computers that already have paired devices. A missing `background.json` counts
