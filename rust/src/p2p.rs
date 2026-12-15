@@ -2618,8 +2618,9 @@ mod tests {
         take_introductions(&dir, &me.id(), &friend.id(), "PC", &h);
         let list = peers(&dir);
         assert_eq!(list.len(), 2);
-        assert_eq!(list[0].key, hex(&friend.public), "a known device's key never changes");
-        let o = &list[1];
+        let kept = list.iter().find(|p| p.id == friend.id()).expect("friend still listed");
+        assert_eq!(kept.key, hex(&friend.public), "a known device's key never changes");
+        let o = list.iter().find(|p| p.id == other.id()).expect("other peer kept");
         assert_eq!((o.id.clone(), o.name.as_str(), o.host.as_str(), o.via.as_str(), o.kind.as_str(), o.since), (other.id(), "Tab let", "", "PC", "phone", 7));
         let g = gone(&dir);
         assert_eq!(g.len(), 1);
