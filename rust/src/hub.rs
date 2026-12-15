@@ -11,6 +11,7 @@ pub const CMD_VERSION: u64 = 1;
 pub const MAX_CMD_BYTES: usize = 8 * 1024;
 pub const MAX_WAITING: usize = 50;
 pub const MAX_TODAY_BYTES: usize = 256 * 1024;
+pub const SEEN_KEEP: usize = 500;
 
 const APPS: &[&str] = &["focus", "plan", "note", "cards"];
 
@@ -222,6 +223,40 @@ pub fn parse_command(cmd: &HubCommand) -> Result<ParsedCommand, String> {
 }
 
 const HUB_SETTINGS: &str = "hub-commands.json";
+const HUB_SEEN: &str = "hub-seen.json";
+const HUB_SEEN_MAX_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize, Deserialize, Default)]
+struct SeenFile {
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+/// Processed command ids for idempotency (device-local, not synced). Last [`SEEN_KEEP`] kept.
+pub fn hub_seen_ids(app_data: &Path) -> Vec<String> {
+    match std::fs::read_to_string(app_data.join(HUB_SEEN)) {
+        Ok(text) if text.len() <= HUB_SEEN_MAX_BYTES => serde_json::from_str::<SeenFile>(&text)
+            .map(|f| f.ids.into_iter().filter(|s| !s.is_empty() && s.len() <= 80).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// Remember one command id. Duplicate adds are ignored; list is capped at [`SEEN_KEEP`].
+pub fn hub_seen_remember(app_data: &Path, id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 80 {
+        return Err("bad id".into());
+    }
+    std::fs::create_dir_all(app_data).map_err(|e| e.to_string())?;
+    let mut ids = hub_seen_ids(app_data);
+    if ids.iter().any(|x| x == id) {
+        return Ok(());
+    }
+    ids.push(id.to_string());
+    let ids = ids.into_iter().rev().take(SEEN_KEEP).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>();
+    let body = serde_json::to_string(&SeenFile { ids }).map_err(|e| e.to_string())?;
+    crate::state::write_small(app_data, HUB_SEEN, &body)
+}
 
 /// Per-app opt-out for Hub commands. Stored beside the app's data (`hub-commands.json`). Default on.
 pub fn hub_commands_enabled(app_data: &Path) -> bool {
@@ -346,6 +381,21 @@ mod tests {
         write_command("note", "1-c-1.json", json).unwrap();
         write_command("note", "1-c-1.json", json).unwrap();
         assert_eq!(inbox_list("note").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn seen_ring_cap() {
+        let app_data = std::env::temp_dir().join(format!("fuwa-hub-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app_data);
+        for i in 0..520 {
+            hub_seen_remember(&app_data, &format!("c-{i}")).unwrap();
+        }
+        let ids = hub_seen_ids(&app_data);
+        assert_eq!(ids.len(), SEEN_KEEP);
+        assert_eq!(ids.first().map(String::as_str), Some("c-20"));
+        hub_seen_remember(&app_data, "c-20").unwrap();
+        assert_eq!(hub_seen_ids(&app_data).len(), SEEN_KEEP);
+        let _ = std::fs::remove_dir_all(&app_data);
     }
 
     #[test]
