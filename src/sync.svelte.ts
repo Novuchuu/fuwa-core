@@ -272,13 +272,23 @@ export function createSync<D>(a: SyncAdapter<D>) {
     awayPublishTimer = setTimeout(() => void publishAwayQuiet(), 10_000);
   }
 
+  /** Tauri rejects a failed command with the error string itself, not an Error, so read both. */
+  function awayErrorText(e: unknown): string {
+    if (typeof e === 'string' && e.trim()) return e;
+    if (e && typeof e === 'object' && 'message' in e) {
+      const m = String((e as { message?: unknown }).message ?? '').trim();
+      if (m) return m;
+    }
+    return 'unknown error';
+  }
+
   async function publishAwayQuiet(): Promise<void> {
     awayPublishTimer = null;
     if (!(await awayEnabled())) return;
     try {
       await syncAwayPublish(awayPlain());
     } catch (e) {
-      logNote('folder', 'fail', `Could not update the away folder: ${(e as Error).message || 'unknown error'}`);
+      logNote('folder', 'fail', `Could not update the away folder: ${awayErrorText(e)}`);
     }
   }
 
@@ -307,7 +317,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
     try {
       await syncAwayPublish(JSON.stringify(merged));
     } catch (e) {
-      logNote('folder', 'fail', `Could not update the away folder: ${(e as Error).message || 'unknown error'}`);
+      logNote('folder', 'fail', `Could not update the away folder: ${awayErrorText(e)}`);
     }
     logNote(logId, 'ok', `Synced with ${peerName(logId)} from the folder.`);
     return true;

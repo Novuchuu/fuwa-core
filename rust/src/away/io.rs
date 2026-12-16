@@ -226,7 +226,10 @@ fn jni_list(uri: &str, app_dir: &str) -> Result<Vec<String>, String> {
             }
             let js = jni::objects::JString::from(obj);
             let s = env.get_string(&js).map_err(|e| e.to_string())?;
-            out.push(s.into());
+            out.push(String::from(s));
+        }
+        if let Some(err) = out.iter().find_map(|s| s.strip_prefix("ERR:")) {
+            return Err(err.to_string());
         }
         Ok(out)
     })
@@ -272,11 +275,11 @@ fn jni_write(uri: &str, app_dir: &str, name: &str, bytes: &[u8]) -> Result<(), S
         let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
         let name_s = env.new_string(name).map_err(|e| e.to_string())?;
         let jbytes = env.byte_array_from_slice(bytes).map_err(|e| e.to_string())?;
-        let ok = env
+        let res = env
             .call_static_method(
                 class,
                 "writeFile",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Z",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;",
                 &[
                     jni::objects::JValue::Object(ctx),
                     jni::objects::JValue::Object(&uri_s),
@@ -286,12 +289,13 @@ fn jni_write(uri: &str, app_dir: &str, name: &str, bytes: &[u8]) -> Result<(), S
                 ],
             )
             .map_err(|e| e.to_string())?
-            .z()
+            .l()
             .map_err(|e| e.to_string())?;
-        if ok {
+        let why = java_string(env, res)?;
+        if why.is_empty() {
             Ok(())
         } else {
-            Err("Couldn't write to that folder.".into())
+            Err(why)
         }
     })
 }
@@ -302,10 +306,11 @@ fn jni_delete(uri: &str, app_dir: &str, name: &str) -> Result<(), String> {
         let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
         let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
         let name_s = env.new_string(name).map_err(|e| e.to_string())?;
-        env.call_static_method(
+        let res = env
+            .call_static_method(
             class,
             "deleteFile",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
             &[
                 jni::objects::JValue::Object(ctx),
                 jni::objects::JValue::Object(&uri_s),
@@ -313,7 +318,23 @@ fn jni_delete(uri: &str, app_dir: &str, name: &str) -> Result<(), String> {
                 jni::objects::JValue::Object(&name_s),
             ],
         )
+        .map_err(|e| e.to_string())?
+        .l()
         .map_err(|e| e.to_string())?;
-        Ok(())
+        let why = java_string(env, res)?;
+        if why.is_empty() {
+            Ok(())
+        } else {
+            Err(why)
+        }
     })
+}
+
+#[cfg(target_os = "android")]
+fn java_string(env: &mut jni::JNIEnv, obj: jni::objects::JObject) -> Result<String, String> {
+    if obj.is_null() {
+        return Ok(String::new());
+    }
+    let js = jni::objects::JString::from(obj);
+    Ok(env.get_string(&js).map_err(|e| e.to_string())?.into())
 }
