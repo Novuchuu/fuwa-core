@@ -16,6 +16,7 @@
     syncAwayKeyExport,
     syncAwayKeyImport,
     syncAwaySnapshots,
+    syncAwayForeignLocked,
     openCamera,
     type PairOffer
   } from '../native';
@@ -44,6 +45,7 @@
       awayOn = a.on;
       if (a.path) awayPath = a.path;
     });
+    void refreshAwayForeign();
     const t = setInterval(() => (nowMs = Date.now()), 1000);
     return () => clearInterval(t);
   });
@@ -136,6 +138,36 @@
   let awayKeyText = $state('');
   let awayKeyQr = $state('');
   let awayKeyMsg = $state('');
+  let awayForeign = $state(0);
+
+  async function refreshAwayForeign() {
+    if (!awayOn) {
+      awayForeign = 0;
+      return;
+    }
+    awayForeign = await syncAwayForeignLocked();
+  }
+
+  async function applyAwayPath(path: string): Promise<void> {
+    awayNote = '';
+    const trimmed = path.trim();
+    if (!trimmed) {
+      awayNote = 'Choose a folder first, such as your Google Drive Fuwa folder.';
+      return;
+    }
+    const result = await syncAwaySet(trimmed);
+    if (result === 'missing') {
+      awayNote = 'This app has not added the away folder yet.';
+      return;
+    }
+    awayPath = trimmed;
+    awayOn = true;
+    awayNote =
+      'Saved. Use the same Fuwa folder in every Fuwa app; each app keeps its data in its own subfolder.';
+    await s.publishAwayNow();
+    await refreshAwayForeign();
+  }
+
   async function useDirect() {
     msg = '';
     const host = direct.trim();
@@ -158,39 +190,53 @@
     msg = result === 'ok' ? 'Saved. The next sync will try this address.' : 'This app has not added hotspot or USB addresses yet.';
   }
   async function chooseAwayFolder() {
-    awayNote = '';
-    const picked = await pickAwayFolder();
-    if (!picked) {
-      awayNote = 'No folder chosen.';
-      return;
+    try {
+      const picked = await pickAwayFolder();
+      if (!picked) {
+        awayNote = 'No folder chosen.';
+        return;
+      }
+      awayPath = picked;
+      await applyAwayPath(picked);
+    } catch (e) {
+      awayNote = (e as Error).message;
     }
-    awayPath = picked;
-    const result = await syncAwaySet(picked);
-    if (result === 'missing') {
-      awayNote = 'This app has not added the away folder yet.';
-      return;
+  }
+
+  async function commitAwayPath() {
+    try {
+      await applyAwayPath(awayPath);
+    } catch (e) {
+      awayNote = (e as Error).message;
     }
-    awayOn = true;
-    awayNote = 'Saved. Everything is encrypted before it leaves this device.';
   }
 
   async function setAway(on: boolean) {
     if (on && !awayPath.trim()) {
       awayOn = false;
-      awayNote = 'Pick a folder first — for example one in Google Drive.';
+      awayNote = 'Choose a folder first, such as your Google Drive Fuwa folder.';
       return;
     }
-    const result = await syncAwaySet(on ? awayPath.trim() : null);
-    if (result === 'missing') {
+    try {
+      const result = await syncAwaySet(on ? awayPath.trim() : null);
+      if (result === 'missing') {
+        awayOn = false;
+        awayNote = 'This app has not added away-from-home sync yet.';
+        return;
+      }
+      awayOn = on;
+      awayNote = on
+        ? 'Fuwa locks your data, then saves only the locked files under this app\'s subfolder. Paired devices share the key, or export it below.'
+        : '';
+      if (on) {
+        await s.publishAwayNow();
+        if (awaySnaps > 0) await syncAwaySnapshots(awaySnaps);
+        await refreshAwayForeign();
+      } else awayForeign = 0;
+    } catch (e) {
       awayOn = false;
-      awayNote = 'This app has not added away-from-home sync yet.';
-      return;
+      awayNote = (e as Error).message;
     }
-    awayOn = on;
-    awayNote = on
-      ? 'Encrypted blobs only. Paired devices share the key; or export it below for a new device.'
-      : '';
-    if (on && awaySnaps > 0) await syncAwaySnapshots(awaySnaps);
   }
 
   async function exportAwayKey() {
@@ -205,12 +251,17 @@
     awayKeyText = out.text;
     awayKeyQr = out.qr;
     awayKeyMsg = 'Scan or copy this code on the other device, then import with the same passphrase.';
+    await s.publishAwayNow();
   }
 
   async function importAwayKey() {
     awayKeyMsg = '';
     const ok = await syncAwayKeyImport(awayPass, awayCode.trim());
     awayKeyMsg = ok === 'ok' ? 'Key installed on this device.' : 'Wrong passphrase or code.';
+    if (ok === 'ok') {
+      await s.publishAwayNow();
+      await refreshAwayForeign();
+    }
   }
 
   async function setAwaySnaps(n: number) {
@@ -350,13 +401,34 @@
       <label class="toggle bare"
         ><span
           ><b>Away folder (optional)</b><small
-            >Pick a folder, like one in Google Drive. Everything is encrypted before it leaves this device. Fuwa never
-            signs in to Google — it is just a folder your phone or PC already has.</small
+            >Optional, off by default. Fuwa locks your data with your sync key, then saves only the locked files in a
+            folder you choose. Pick your Fuwa folder once — the same folder works in Focus, Plan, Note and Cards, each
+            in its own subfolder. If that is a Google Drive folder, Drive copies those locked files to your other
+            devices. Fuwa itself never goes online.</small
           ></span
         ><input type="checkbox" checked={awayOn} onchange={(e) => setAway(e.currentTarget.checked)} /></label
       >
-      <p class="sub addr-show" aria-live="polite">{awayPath ? awayPath : onPhone() ? 'No folder picked yet.' : 'No folder chosen yet.'}</p>
-      <button class="btn sm" type="button" onclick={chooseAwayFolder}>{onPhone() ? 'Pick folder' : 'Choose folder'}</button>
+      {#if !onPhone()}
+        <div class="row">
+          <input
+            class="addr"
+            type="text"
+            autocomplete="off"
+            placeholder="Path to your Fuwa folder"
+            aria-label="Fuwa folder path"
+            bind:value={awayPath}
+          />
+          <button class="btn sm" type="button" onclick={commitAwayPath}>Use path</button>
+        </div>
+      {:else}
+        <p class="sub addr-show" aria-live="polite">{awayPath ? awayPath : 'No folder picked yet.'}</p>
+      {/if}
+      <button class="btn sm" type="button" onclick={chooseAwayFolder}>{onPhone() ? 'Pick folder' : 'Choose folder…'}</button>
+      {#if awayForeign > 0}
+        <p class="sub note" role="status">
+          Another device uses a different key: import its key code below.
+        </p>
+      {/if}
       <label class="toggle bare snap"
         ><span><b>Extra encrypted copies in that folder</b><small>Off by default. Keep the last few sealed backups (up to 5).</small></span
         ><input

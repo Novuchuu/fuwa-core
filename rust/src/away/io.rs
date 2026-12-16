@@ -6,9 +6,9 @@ pub fn list_bins(target: &Target) -> Result<Vec<String>, String> {
     match target {
         Target::Path(folder) => list_bins_path(folder),
         #[cfg(target_os = "android")]
-        Target::Uri(uri) => jni_list(uri),
+        Target::Uri { root, app_dir } => jni_list(root, app_dir),
         #[cfg(not(target_os = "android"))]
-        Target::Uri(_) => Ok(Vec::new()),
+        Target::Uri { .. } => Ok(Vec::new()),
     }
 }
 
@@ -16,9 +16,9 @@ pub fn read_file(target: &Target, name: &str) -> Result<Vec<u8>, String> {
     match target {
         Target::Path(folder) => read_path(folder, name),
         #[cfg(target_os = "android")]
-        Target::Uri(uri) => jni_read(uri, name),
+        Target::Uri { root, app_dir } => jni_read(root, app_dir, name),
         #[cfg(not(target_os = "android"))]
-        Target::Uri(_) => Err("no folder".into()),
+        Target::Uri { .. } => Err("no folder".into()),
     }
 }
 
@@ -26,9 +26,9 @@ pub fn write_atomic(target: &Target, name: &str, bytes: &[u8]) -> Result<(), Str
     match target {
         Target::Path(folder) => write_path_atomic(folder, name, bytes),
         #[cfg(target_os = "android")]
-        Target::Uri(uri) => jni_write(uri, name, bytes),
+        Target::Uri { root, app_dir } => jni_write(root, app_dir, name, bytes),
         #[cfg(not(target_os = "android"))]
-        Target::Uri(_) => Err("no folder".into()),
+        Target::Uri { .. } => Err("no folder".into()),
     }
 }
 
@@ -40,9 +40,9 @@ pub fn delete_file(target: &Target, name: &str) -> Result<(), String> {
             Ok(())
         }
         #[cfg(target_os = "android")]
-        Target::Uri(uri) => jni_delete(uri, name),
+        Target::Uri { root, app_dir } => jni_delete(root, app_dir, name),
         #[cfg(not(target_os = "android"))]
-        Target::Uri(_) => Ok(()),
+        Target::Uri { .. } => Ok(()),
     }
 }
 
@@ -93,7 +93,6 @@ fn safe_short_id(id: &str) -> bool {
 
 #[cfg(target_os = "android")]
 fn jni_env() -> Result<jni::AttachGuard<'static>, String> {
-    // Keep the JavaVM alive for the whole process so the guard can be 'static.
     static VM: std::sync::OnceLock<jni::JavaVM> = std::sync::OnceLock::new();
     if VM.get().is_none() {
         let ctx = ndk_context::android_context();
@@ -110,18 +109,20 @@ fn android_ctx<'a>() -> Result<jni::objects::JObject<'a>, String> {
 }
 
 #[cfg(target_os = "android")]
-fn jni_list(uri: &str) -> Result<Vec<String>, String> {
+fn jni_list(uri: &str, app_dir: &str) -> Result<Vec<String>, String> {
     let mut env = jni_env()?;
     let ctx = android_ctx()?;
     let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
+    let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
     let arr = env
         .call_static_method(
             "app/fuwa/core/AwayFolder",
             "listBins",
-            "(Landroid/content/Context;Ljava/lang/String;)[Ljava/lang/String;",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
             &[
                 jni::objects::JValue::Object(&ctx),
                 jni::objects::JValue::Object(&uri_s),
+                jni::objects::JValue::Object(&sub_s),
             ],
         )
         .map_err(|e| e.to_string())?
@@ -140,19 +141,21 @@ fn jni_list(uri: &str) -> Result<Vec<String>, String> {
 }
 
 #[cfg(target_os = "android")]
-fn jni_read(uri: &str, name: &str) -> Result<Vec<u8>, String> {
+fn jni_read(uri: &str, app_dir: &str, name: &str) -> Result<Vec<u8>, String> {
     let mut env = jni_env()?;
     let ctx = android_ctx()?;
     let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
+    let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
     let name_s = env.new_string(name).map_err(|e| e.to_string())?;
     let arr = env
         .call_static_method(
             "app/fuwa/core/AwayFolder",
             "readFile",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)[B",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B",
             &[
                 jni::objects::JValue::Object(&ctx),
                 jni::objects::JValue::Object(&uri_s),
+                jni::objects::JValue::Object(&sub_s),
                 jni::objects::JValue::Object(&name_s),
             ],
         )
@@ -171,20 +174,22 @@ fn jni_read(uri: &str, name: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(target_os = "android")]
-fn jni_write(uri: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+fn jni_write(uri: &str, app_dir: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
     let mut env = jni_env()?;
     let ctx = android_ctx()?;
     let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
+    let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
     let name_s = env.new_string(name).map_err(|e| e.to_string())?;
     let jbytes = env.byte_array_from_slice(bytes).map_err(|e| e.to_string())?;
     let ok = env
         .call_static_method(
             "app/fuwa/core/AwayFolder",
             "writeFile",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;[B)Z",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Z",
             &[
                 jni::objects::JValue::Object(&ctx),
                 jni::objects::JValue::Object(&uri_s),
+                jni::objects::JValue::Object(&sub_s),
                 jni::objects::JValue::Object(&name_s),
                 jni::objects::JValue::Object(&jbytes),
             ],
@@ -200,18 +205,20 @@ fn jni_write(uri: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(target_os = "android")]
-fn jni_delete(uri: &str, name: &str) -> Result<(), String> {
+fn jni_delete(uri: &str, app_dir: &str, name: &str) -> Result<(), String> {
     let mut env = jni_env()?;
     let ctx = android_ctx()?;
     let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
+    let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
     let name_s = env.new_string(name).map_err(|e| e.to_string())?;
     let _ = env.call_static_method(
         "app/fuwa/core/AwayFolder",
         "deleteFile",
-        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
         &[
             jni::objects::JValue::Object(&ctx),
             jni::objects::JValue::Object(&uri_s),
+            jni::objects::JValue::Object(&sub_s),
             jni::objects::JValue::Object(&name_s),
         ],
     );

@@ -7,13 +7,40 @@ const SNAP_FILE: &str = "away.snapshots";
 #[derive(Debug, Clone)]
 pub enum Target {
     Path(PathBuf),
-    Uri(String),
+    /// SAF tree URI of the Fuwa folder the person picked, plus this app's subdirectory (`focus`, `plan`, …).
+    Uri {
+        root: String,
+        app_dir: String,
+    },
+}
+
+/// Subfolder under the shared Fuwa root for this app (`focus`, `plan`, `note`, `cards`).
+pub fn app_subdir(slug: &str) -> &'static str {
+    match slug {
+        "fuwa-focus" => "focus",
+        "fuwa-plan" => "plan",
+        "fuwa-note" => "note",
+        "fuwa-cards" => "cards",
+        _ => "app",
+    }
+}
+
+fn this_app_subdir() -> &'static str {
+    app_subdir(crate::app().slug)
+}
+
+/// Root folder the person chose (same path across every Fuwa app).
+pub fn root_target(dir: &Path) -> Option<Target> {
+    target(dir)
 }
 
 pub fn target(dir: &Path) -> Option<Target> {
     if let Some(uri) = read_text(dir, URI_FILE) {
         if uri.starts_with("content://") {
-            return Some(Target::Uri(uri));
+            return Some(Target::Uri {
+                root: uri,
+                app_dir: this_app_subdir().to_string(),
+            });
         }
     }
     read_text(dir, PATH_FILE).and_then(|p| {
@@ -46,6 +73,7 @@ pub fn set_path(dir: &Path, path: &str) -> Result<(), String> {
     if !chosen.is_absolute() {
         return Err("Choose a folder on this device.".into());
     }
+    validate_writable_dir(&chosen)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     write_text(dir, PATH_FILE, path)?;
     let _ = std::fs::remove_file(dir.join(URI_FILE));
@@ -60,6 +88,31 @@ pub fn set_uri(dir: &Path, uri: &str) -> Result<(), String> {
     write_text(dir, URI_FILE, uri)?;
     let _ = std::fs::remove_file(dir.join(PATH_FILE));
     Ok(())
+}
+
+/// This app's read/write folder inside the shared Fuwa root.
+pub fn workspace(dir: &Path) -> Option<Target> {
+    let root = target(dir)?;
+    match workspace_inner(dir, &root) {
+        Ok(t) => Some(t),
+        Err(_) => None,
+    }
+}
+
+pub(crate) fn workspace_inner(dir: &Path, root: &Target) -> Result<Target, String> {
+    let sub = this_app_subdir();
+    match root {
+        Target::Path(root_path) => {
+            let app_path = root_path.join(sub);
+            std::fs::create_dir_all(&app_path).map_err(|e| e.to_string())?;
+            super::migrate::legacy_bins_path(dir, root_path, &app_path)?;
+            Ok(Target::Path(app_path))
+        }
+        Target::Uri { root, app_dir } => Ok(Target::Uri {
+            root: root.clone(),
+            app_dir: app_dir.clone(),
+        }),
+    }
 }
 
 pub fn snapshot_keep(dir: &Path) -> usize {
@@ -86,6 +139,19 @@ fn read_text(dir: &Path, name: &str) -> Option<String> {
 
 fn write_text(dir: &Path, name: &str, text: &str) -> Result<(), String> {
     std::fs::write(dir.join(name), text).map_err(|e| e.to_string())
+}
+
+pub fn validate_writable_dir(folder: &Path) -> Result<(), String> {
+    if !folder.exists() {
+        return Err("That folder doesn't exist.".into());
+    }
+    if !folder.is_dir() {
+        return Err("That path isn't a folder.".into());
+    }
+    let probe = folder.join(".fuwa-write-test");
+    std::fs::write(&probe, b"x").map_err(|_| "That folder isn't writable.".to_string())?;
+    let _ = std::fs::remove_file(probe);
+    Ok(())
 }
 
 fn short_uri(uri: &str) -> String {

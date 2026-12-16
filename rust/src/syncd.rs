@@ -116,9 +116,9 @@ pub fn run_in(config: &SyncdConfig, shared_root: &Path) -> Report {
         .into_iter()
         .filter(|p| !p2p::is_revoked(&sync_dir, &p.id))
         .collect();
-    let tried = !peers.is_empty();
+    let _tried = !peers.is_empty();
     let mut synced = 0usize;
-    let mut reach_failed = false;
+    let _reach_failed = false;
     let mut notes = Vec::new();
     for peer in &peers {
         let name = clean_name(&peer.name);
@@ -137,7 +137,7 @@ pub fn run_in(config: &SyncdConfig, shared_root: &Path) -> Report {
             }
             Err(e) => {
                 if reach_error(&e) {
-                    reach_failed = true;
+                    // LAN reach failures no longer gate away-folder merge; kept for possible future notes.
                 }
                 notes.push(log(&sync_dir, &name, "fail", &explain(&e)));
             }
@@ -145,7 +145,11 @@ pub fn run_in(config: &SyncdConfig, shared_root: &Path) -> Report {
     }
 
     let mut away = false;
-    if synced == 0 && (reach_failed || !tried) && crate::away::enabled(&sync_dir) {
+    if crate::away::enabled(&sync_dir) {
+        let my_id = keys.id();
+        if let Ok(saved) = serde_json::to_string(&strip_fp(mine.clone())) {
+            let _ = crate::away::publish_mine(&sync_dir, &my_id, saved.as_bytes());
+        }
         match fold_away(&data_dir, &sync_dir, &keys, &mut mine, config.lists) {
             Ok(true) => {
                 away = true;
@@ -462,7 +466,7 @@ fn fold_away(
     }
     save_doc(data_dir, &doc)?;
     let saved = serde_json::to_string(&strip_fp(doc.clone())).map_err(|e| e.to_string())?;
-    let _ = crate::away::publish(sync_dir, &keys.id(), saved.as_bytes());
+    let _ = crate::away::publish_mine(sync_dir, &keys.id(), saved.as_bytes());
     *mine = strip_fp(doc);
     Ok(true)
 }
@@ -775,9 +779,13 @@ mod tests {
         assert!(history.contains("Synced from the folder."));
         assert!(!history.contains("from-phone-SECRET"));
         assert!(!history.contains("from-desk"));
-        let sealed =
-            std::fs::read(folder.join(format!("fuwa-{}.bin", p2p::keys(&sync).unwrap().id())))
-                .unwrap();
+        let sub = crate::away::app_subdir_name();
+        let sealed = std::fs::read(
+            folder
+                .join(sub)
+                .join(format!("fuwa-{}.bin", p2p::keys(&sync).unwrap().id())),
+        )
+        .unwrap();
         let text = String::from_utf8_lossy(&sealed);
         assert!(!text.contains("from-phone-SECRET"));
         assert!(sealed.starts_with(b"FUWA1"));

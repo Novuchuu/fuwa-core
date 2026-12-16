@@ -5,6 +5,7 @@
 
 mod io;
 mod key_share;
+mod migrate;
 mod store;
 
 use chacha20poly1305::aead::{Aead, KeyInit};
@@ -18,14 +19,18 @@ pub use store::{set_snapshot_keep, snapshot_keep};
 const MAGIC: &[u8] = b"FUWA1";
 const MAX_PLAIN: usize = 8 * 1024 * 1024;
 
+pub fn app_subdir_name() -> &'static str {
+    store::app_subdir(crate::app().slug)
+}
+
 pub fn enabled(dir: &Path) -> bool {
     store::target(dir).is_some()
 }
 
 pub fn folder(dir: &Path) -> Option<PathBuf> {
-    match store::target(dir)? {
+    match store::root_target(dir)? {
         store::Target::Path(p) => Some(p),
-        store::Target::Uri(_) => None,
+        store::Target::Uri { .. } => None,
     }
 }
 
@@ -210,8 +215,21 @@ fn open_sealed(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|_| "Couldn't read that file.".to_string())
 }
 
+/// Write this device's sealed document to the folder. Same as [`publish`]; the name marks the "always publish mine" entry point.
+pub fn publish_mine(dir: &Path, my_id: &str, plain: &[u8]) -> Result<(), String> {
+    publish(dir, my_id, plain)
+}
+
+fn read_key_for_migrate(dir: &Path) -> Option<[u8; 32]> {
+    read_key(dir)
+}
+
+fn opens_with_key(key: &[u8; 32], bytes: &[u8]) -> bool {
+    open_sealed(key, bytes).is_ok()
+}
+
 pub fn publish(dir: &Path, my_id: &str, plain: &[u8]) -> Result<(), String> {
-    let Some(target) = store::target(dir) else {
+    let Some(target) = store::workspace(dir) else {
         return Err("Away from home is off.".into());
     };
     if !safe_id(my_id) {
@@ -254,7 +272,7 @@ fn maybe_snapshot(dir: &Path, target: &store::Target, my_id: &str, sealed: &[u8]
 
 /// The other devices' documents. A file that does not open with this key is skipped. Missing or slow folders are skipped quietly.
 pub fn collect(dir: &Path, my_id: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let Some(target) = store::target(dir) else {
+    let Some(target) = store::workspace(dir) else {
         return Ok(Vec::new());
     };
     let Some(key) = read_key(dir) else {
@@ -284,6 +302,32 @@ pub fn collect(dir: &Path, my_id: &str) -> Result<Vec<(String, Vec<u8>)>, String
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
+}
+
+/// `fuwa-*.bin` files from other devices that look sealed but do not open with this key.
+pub fn foreign_locked_count(dir: &Path, my_id: &str) -> usize {
+    let Some(target) = store::workspace(dir) else {
+        return 0;
+    };
+    let Some(key) = read_key(dir) else {
+        return 0;
+    };
+    let Ok(names) = io::list_bins(&target) else {
+        return 0;
+    };
+    names
+        .into_iter()
+        .filter(|id| *id != my_id && safe_id(id))
+        .filter(|id| {
+            let Ok(bytes) = io::read_file(&target, &format!("fuwa-{id}.bin")) else {
+                return false;
+            };
+            if bytes.len() < MAGIC.len() + 12 + 16 || &bytes[..MAGIC.len()] != MAGIC {
+                return false;
+            }
+            open_sealed(&key, &bytes).is_err()
+        })
+        .count()
 }
 
 #[cfg(test)]
@@ -358,16 +402,119 @@ mod tests {
                 assert_eq!(plain, want);
             }
         }
+        let app = store::app_subdir(crate::app().slug);
         for id in ids {
-            let bytes = std::fs::read(folder.join(format!("fuwa-{id}.bin"))).unwrap();
+            let bytes = std::fs::read(folder.join(app).join(format!("fuwa-{id}.bin"))).unwrap();
             let text = String::from_utf8_lossy(&bytes);
             assert!(!text.contains("title from"));
             assert!(bytes.starts_with(MAGIC));
         }
         let mut wrong = key;
         wrong[0] ^= 0xff;
-        let sample = std::fs::read(folder.join("fuwa-aaaa.bin")).unwrap();
+        let sample = std::fs::read(folder.join(app).join("fuwa-aaaa.bin")).unwrap();
         assert!(open_sealed(&wrong, &sample).is_err());
+    }
+
+    #[test]
+    fn an_empty_folder_gets_this_devices_file_after_publish_mine() {
+        let dir = tmp("pub");
+        let folder = tmp("pub-folder");
+        set_folder(&dir, Some(folder.to_str().unwrap())).unwrap();
+        let id = "aabbccddeeff0011";
+        assert!(publish_mine(&dir, id, b"hello").is_ok());
+        let path = folder.join(store::app_subdir(crate::app().slug)).join(format!("fuwa-{id}.bin"));
+        assert!(path.is_file());
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.starts_with(MAGIC));
+        assert!(collect(&dir, id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_devices_converge_through_the_folder_with_no_lan() {
+        let folder = tmp("conv-folder");
+        let a_dir = tmp("conv-a");
+        let b_dir = tmp("conv-b");
+        set_folder(&a_dir, Some(folder.to_str().unwrap())).unwrap();
+        set_folder(&b_dir, Some(folder.to_str().unwrap())).unwrap();
+        let blob = export_key_code(&a_dir, "match-keys").unwrap();
+        import_key_code(&b_dir, "match-keys", &blob).unwrap();
+        let id_a = "1111111111111111";
+        let id_b = "2222222222222222";
+        publish_mine(&a_dir, id_a, br#"{"v":1}"#).unwrap();
+        for part in collect(&b_dir, id_b).unwrap() {
+            assert_eq!(part.0, id_a);
+        }
+        publish_mine(&b_dir, id_b, br#"{"v":2}"#).unwrap();
+        let got_a = collect(&a_dir, id_a).unwrap();
+        assert_eq!(got_a.len(), 1);
+        assert_eq!(got_a[0].1, br#"{"v":2}"#);
+        publish_mine(&a_dir, id_a, br#"{"v":3}"#).unwrap();
+        let got_b = collect(&b_dir, id_b).unwrap();
+        assert_eq!(got_b[0].1, br#"{"v":3}"#);
+    }
+
+    #[test]
+    fn foreign_locked_count_skips_unreadable_peer_files() {
+        let folder = tmp("foreign-folder");
+        let mine_dir = tmp("foreign-mine");
+        let theirs_dir = tmp("foreign-theirs");
+        set_folder(&mine_dir, Some(folder.to_str().unwrap())).unwrap();
+        set_folder(&theirs_dir, Some(folder.to_str().unwrap())).unwrap();
+        let id_m = "aaaaaaaaaaaaaaaa";
+        let id_t = "bbbbbbbbbbbbbbbb";
+        publish_mine(&mine_dir, id_m, b"mine").unwrap();
+        publish_mine(&theirs_dir, id_t, b"theirs").unwrap();
+        assert_eq!(foreign_locked_count(&mine_dir, id_m), 1);
+        let blob = export_key_code(&theirs_dir, "tea-time").unwrap();
+        import_key_code(&mine_dir, "tea-time", &blob).unwrap();
+        assert_eq!(foreign_locked_count(&mine_dir, id_m), 0);
+        assert_eq!(collect(&mine_dir, id_m).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn two_apps_share_one_fuwa_root_in_separate_subfolders() {
+        use crate::away::migrate::app_path_for_slug;
+        let root = tmp("fuwa-root");
+        let focus_sync = tmp("sync-focus");
+        let plan_sync = tmp("sync-plan");
+        set_folder(&focus_sync, Some(root.to_str().unwrap())).unwrap();
+        set_folder(&plan_sync, Some(root.to_str().unwrap())).unwrap();
+        let focus_ws = app_path_for_slug(&root, "fuwa-focus");
+        let plan_ws = app_path_for_slug(&root, "fuwa-plan");
+        std::fs::create_dir_all(&focus_ws).unwrap();
+        std::fs::create_dir_all(&plan_ws).unwrap();
+        let id_f = "aaaaaaaaaaaaaaaa";
+        let id_p = "bbbbbbbbbbbbbbbb";
+        let focus_target = store::Target::Path(focus_ws.clone());
+        let plan_target = store::Target::Path(plan_ws.clone());
+        let key = read_key(&focus_sync).unwrap();
+        write_key(&plan_sync, &key).unwrap();
+        let sealed = seal(&key, b"focus-only").unwrap();
+        io::write_atomic(&focus_target, &format!("fuwa-{id_f}.bin"), &sealed).unwrap();
+        let sealed_p = seal(&key, b"plan-only").unwrap();
+        io::write_atomic(&plan_target, &format!("fuwa-{id_p}.bin"), &sealed_p).unwrap();
+        assert!(focus_ws.join(format!("fuwa-{id_f}.bin")).is_file());
+        assert!(plan_ws.join(format!("fuwa-{id_p}.bin")).is_file());
+        assert!(!root.join(format!("fuwa-{id_f}.bin")).exists());
+        assert!(io::list_bins(&focus_target).unwrap().contains(&id_f.to_string()));
+        assert!(!io::list_bins(&focus_target).unwrap().contains(&id_p.to_string()));
+    }
+
+    #[test]
+    fn legacy_root_bins_move_into_this_apps_subfolder_when_the_key_fits() {
+        let root = tmp("legacy-root");
+        let sync_dir = tmp("legacy-sync");
+        set_folder(&sync_dir, Some(root.to_str().unwrap())).unwrap();
+        let id = "cccccccccccccccc";
+        let key = read_key(&sync_dir).unwrap();
+        let sealed = seal(&key, b"old-spot").unwrap();
+        std::fs::write(root.join(format!("fuwa-{id}.bin")), sealed).unwrap();
+        let ws = store::workspace(&sync_dir).unwrap();
+        let store::Target::Path(app_path) = ws else {
+            panic!("path workspace");
+        };
+        assert!(app_path.join(format!("fuwa-{id}.bin")).is_file());
+        assert!(!root.join(format!("fuwa-{id}.bin")).exists());
     }
 
     #[test]

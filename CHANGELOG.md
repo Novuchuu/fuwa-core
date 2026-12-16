@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Away folder: always publish this device's sealed file when the folder is on; collect/merge on every sync tick
+  even with no LAN peers; shared Fuwa root with per-app subfolders (`focus/`, `plan/`, `note/`, `cards/`); legacy
+  root blobs migrate into the subfolder when this app's key opens them; clearer Sync page copy; desktop folder
+  picker via `@tauri-apps/plugin-dialog`; path validation for writability.
+- `away::publish_mine`, `away::foreign_locked_count`, and `sync_away_foreign` for wrong-key hints on the Sync page.
+
 ## 0.12.1 (15 December 2026)
 
 - Hub inbox idempotency: processed command ids live in the app's `hub-seen.json` (atomic, last 500), not WebView storage.

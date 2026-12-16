@@ -391,10 +391,18 @@ export async function pickAwayFolder(): Promise<string | null> {
     return null;
   }
   try {
-    const p = await invoke<string | null>('sync_pick_away_folder');
-    return p ? String(p).slice(0, 2000) : null;
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const picked = await open({ directory: true, multiple: false, title: 'Fuwa folder' });
+    if (picked == null) return null;
+    const p = Array.isArray(picked) ? picked[0] : picked;
+    return typeof p === 'string' ? p.slice(0, 2000) : null;
   } catch {
-    return null;
+    try {
+      const p = await invoke<string | null>('sync_pick_away_folder');
+      return p ? String(p).slice(0, 2000) : null;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -409,14 +417,26 @@ export async function syncAway(): Promise<{ on: boolean; path: string }> {
   }
 }
 
-/** Turn the encrypted folder on (a folder on this device) or off (`null`). */
+/** Turn the encrypted folder on (pick the shared Fuwa folder root) or off (`null`). */
 export async function syncAwaySet(path: string | null): Promise<'ok' | 'missing'> {
   if (!canSync()) return 'missing';
   try {
     await invoke('sync_set_away', { path });
     return 'ok';
+  } catch (e) {
+    if (path == null) return 'missing';
+    throw new Error((e as Error).message || "Couldn't use that folder.");
+  }
+}
+
+/** Sealed files from other devices in this app's subfolder that this key cannot open. */
+export async function syncAwayForeignLocked(): Promise<number> {
+  if (!canSync()) return 0;
+  try {
+    const n = await invoke<number>('sync_away_foreign');
+    return typeof n === 'number' && n > 0 ? n : 0;
   } catch {
-    return 'missing';
+    return 0;
   }
 }
 
