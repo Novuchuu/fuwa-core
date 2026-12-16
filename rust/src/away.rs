@@ -217,7 +217,15 @@ fn open_sealed(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Write this device's sealed document to the folder. Same as [`publish`]; the name marks the "always publish mine" entry point.
 pub fn publish_mine(dir: &Path, my_id: &str, plain: &[u8]) -> Result<(), String> {
-    publish(dir, my_id, plain)
+    nonfatal(|| publish(dir, my_id, plain))
+}
+
+/// A panic inside away-folder work becomes an error, so the folder can never take the app down.
+fn nonfatal<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => Err("The away folder couldn't be used.".into()),
+    }
 }
 
 fn read_key_for_migrate(dir: &Path) -> Option<[u8; 32]> {
@@ -272,6 +280,10 @@ fn maybe_snapshot(dir: &Path, target: &store::Target, my_id: &str, sealed: &[u8]
 
 /// The other devices' documents. A file that does not open with this key is skipped. Missing or slow folders are skipped quietly.
 pub fn collect(dir: &Path, my_id: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    nonfatal(|| collect_inner(dir, my_id))
+}
+
+fn collect_inner(dir: &Path, my_id: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
     let Some(target) = store::workspace(dir) else {
         return Ok(Vec::new());
     };
@@ -306,6 +318,10 @@ pub fn collect(dir: &Path, my_id: &str) -> Result<Vec<(String, Vec<u8>)>, String
 
 /// `fuwa-*.bin` files from other devices that look sealed but do not open with this key.
 pub fn foreign_locked_count(dir: &Path, my_id: &str) -> usize {
+    nonfatal(|| Ok(foreign_locked_count_inner(dir, my_id))).unwrap_or(0)
+}
+
+fn foreign_locked_count_inner(dir: &Path, my_id: &str) -> usize {
     let Some(target) = store::workspace(dir) else {
         return 0;
     };
