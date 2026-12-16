@@ -12,10 +12,14 @@ class AwayPicker(activity: AppCompatActivity) {
   private val launcher: ActivityResultLauncher<Intent> =
     activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       val uri = result.data?.data ?: return@registerForActivityResult
-      val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+      // Keep only the read/write grants the picker actually gave; asking for more throws.
+      val granted = (result.data?.flags ?: 0) and
+        (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+      val flags = if (granted != 0) granted else Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
       try {
         activity.contentResolver.takePersistableUriPermission(uri, flags)
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        android.util.Log.w("FuwaAway", "pick: couldn't keep folder permission: " + e.javaClass.simpleName + ": " + (e.message ?: ""))
         return@registerForActivityResult
       }
       pending = uri.toString()
@@ -30,7 +34,8 @@ class AwayPicker(activity: AppCompatActivity) {
             addFlags(
               Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             )
           }
         launcher.launch(intent)
