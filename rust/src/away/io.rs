@@ -93,13 +93,18 @@ fn safe_short_id(id: &str) -> bool {
 
 #[cfg(target_os = "android")]
 fn jni_env() -> Result<jni::AttachGuard<'static>, String> {
-    let ctx = ndk_context::android_context();
-    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
-    vm.attach_current_thread().map_err(|e| e.to_string())
+    // Keep the JavaVM alive for the whole process so the guard can be 'static.
+    static VM: std::sync::OnceLock<jni::JavaVM> = std::sync::OnceLock::new();
+    if VM.get().is_none() {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
+        let _ = VM.set(vm);
+    }
+    VM.get().expect("JavaVM set above").attach_current_thread().map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "android")]
-fn android_ctx<'a>(env: &'a mut jni::AttachGuard<'static>) -> Result<jni::objects::JObject<'a>, String> {
+fn android_ctx<'a>() -> Result<jni::objects::JObject<'a>, String> {
     let raw = ndk_context::android_context().context().cast();
     Ok(unsafe { jni::objects::JObject::from_raw(raw) })
 }
@@ -107,7 +112,7 @@ fn android_ctx<'a>(env: &'a mut jni::AttachGuard<'static>) -> Result<jni::object
 #[cfg(target_os = "android")]
 fn jni_list(uri: &str) -> Result<Vec<String>, String> {
     let mut env = jni_env()?;
-    let ctx = android_ctx(&mut env)?;
+    let ctx = android_ctx()?;
     let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
     let arr = env
         .call_static_method(
@@ -122,12 +127,13 @@ fn jni_list(uri: &str) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())?
         .l()
         .map_err(|e| e.to_string())?;
-    let len = env.get_array_length(arr).map_err(|e| e.to_string())?;
+    let arr = jni::objects::JObjectArray::from(arr);
+    let len = env.get_array_length(&arr).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for i in 0..len {
-        let obj = env.get_object_array_element(arr, i).map_err(|e| e.to_string())?;
+        let obj = env.get_object_array_element(&arr, i).map_err(|e| e.to_string())?;
         let s = env
-            .get_string(obj.into())
+            .get_string(&jni::objects::JString::from(obj))
             .map_err(|e| e.to_string())?;
         out.push(s.into());
     }
@@ -137,7 +143,7 @@ fn jni_list(uri: &str) -> Result<Vec<String>, String> {
 #[cfg(target_os = "android")]
 fn jni_read(uri: &str, name: &str) -> Result<Vec<u8>, String> {
     let mut env = jni_env()?;
-    let ctx = android_ctx(&mut env)?;
+    let ctx = android_ctx()?;
     let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
     let name_s = env.new_string(name).map_err(|e| e.to_string())?;
     let arr = env
@@ -157,9 +163,10 @@ fn jni_read(uri: &str, name: &str) -> Result<Vec<u8>, String> {
     if arr.is_null() {
         return Err("Couldn't read that file.".into());
     }
-    let len = env.get_array_length(arr).map_err(|e| e.to_string())?;
+    let arr = jni::objects::JByteArray::from(arr);
+    let len = env.get_array_length(&arr).map_err(|e| e.to_string())?;
     let mut out = vec![0i8; len as usize];
-    env.get_byte_array_region(arr, 0, &mut out)
+    env.get_byte_array_region(&arr, 0, &mut out)
         .map_err(|e| e.to_string())?;
     Ok(out.into_iter().map(|b| b as u8).collect())
 }
@@ -167,7 +174,7 @@ fn jni_read(uri: &str, name: &str) -> Result<Vec<u8>, String> {
 #[cfg(target_os = "android")]
 fn jni_write(uri: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
     let mut env = jni_env()?;
-    let ctx = android_ctx(&mut env)?;
+    let ctx = android_ctx()?;
     let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
     let name_s = env.new_string(name).map_err(|e| e.to_string())?;
     let jbytes = env.byte_array_from_slice(bytes).map_err(|e| e.to_string())?;
@@ -196,7 +203,7 @@ fn jni_write(uri: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
 #[cfg(target_os = "android")]
 fn jni_delete(uri: &str, name: &str) -> Result<(), String> {
     let mut env = jni_env()?;
-    let ctx = android_ctx(&mut env)?;
+    let ctx = android_ctx()?;
     let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
     let name_s = env.new_string(name).map_err(|e| e.to_string())?;
     let _ = env.call_static_method(
