@@ -370,6 +370,34 @@ export async function syncPairAt(host: string, code: string): Promise<SyncPeer> 
   }
 }
 
+declare global {
+  interface Window {
+    FuwaAway?: { startPick(): void; takeResult(): string };
+  }
+}
+
+/** Open the system folder picker. Returns a path (desktop) or content tree URI (Android). */
+export async function pickAwayFolder(): Promise<string | null> {
+  if (!inApp()) return null;
+  if (onPhone()) {
+    const bridge = window.FuwaAway;
+    if (!bridge?.startPick) return null;
+    bridge.startPick();
+    for (let i = 0; i < 100; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      const uri = bridge.takeResult?.() ?? '';
+      if (uri) return uri.slice(0, 2000);
+    }
+    return null;
+  }
+  try {
+    const p = await invoke<string | null>('sync_pick_away_folder');
+    return p ? String(p).slice(0, 2000) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether an encrypted folder is in use. Off when the app has not added it. */
 export async function syncAway(): Promise<{ on: boolean; path: string }> {
   if (!canSync()) return { on: false, path: '' };
@@ -410,6 +438,38 @@ export async function syncAwayCollect(): Promise<{ id: string; data: string }[]>
 export async function syncAwayPublish(data: string): Promise<void> {
   if (!canSync()) return;
   await invoke('sync_away_publish', { data });
+}
+
+/** Passphrase-locked export of the away encryption key (for a device that is not paired yet). */
+export async function syncAwayKeyExport(passphrase: string): Promise<{ text: string; qr: string } | null> {
+  if (!canSync()) return null;
+  try {
+    return await invoke<{ text: string; qr: string }>('sync_away_key_export', { passphrase });
+  } catch {
+    return null;
+  }
+}
+
+/** Install an exported away key on this device. */
+export async function syncAwayKeyImport(passphrase: string, text: string): Promise<'ok' | 'fail'> {
+  if (!canSync()) return 'fail';
+  try {
+    await invoke('sync_away_key_import', { passphrase, text });
+    return 'ok';
+  } catch {
+    return 'fail';
+  }
+}
+
+/** Keep up to N encrypted backups in the away folder (0 = off). */
+export async function syncAwaySnapshots(keep: number): Promise<'ok' | 'missing'> {
+  if (!canSync()) return 'missing';
+  try {
+    await invoke('sync_away_snapshots', { keep: Math.max(0, Math.min(20, keep)) });
+    return 'ok';
+  } catch {
+    return 'missing';
+  }
 }
 
 /** Start pairing (show a code). Throws a message fit to show. */

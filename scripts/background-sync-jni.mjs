@@ -8,10 +8,9 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const kt = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), '../android/src/main/java/app/fuwa/core/BackgroundSync.kt'),
-  'utf8'
-);
+const root = join(dirname(fileURLToPath(import.meta.url)), '../android/src/main/java/app/fuwa/core');
+const kt = readFileSync(join(root, 'BackgroundSync.kt'), 'utf8');
+const awayKt = readFileSync(join(root, 'AwayFolder.kt'), 'utf8');
 const problems = [];
 if (!/^object BackgroundSync \{/m.test(kt)) {
   problems.push('BackgroundSync must stay a Kotlin object');
@@ -39,8 +38,14 @@ for (let i = 0; i < lines.length; i++) {
 for (const name of calledFromRust) {
   if (!found.has(name)) problems.push(`missing fun ${name}`);
 }
+for (const name of ['listBins', 'readFile', 'writeFile', 'deleteFile']) {
+  if (!awayKt.includes(`fun ${name}(`)) problems.push(`AwayFolder missing fun ${name}`);
+  const re = new RegExp(`@JvmStatic\\s*\\n\\s*fun ${name}\\(`);
+  if (!re.test(awayKt)) problems.push(`AwayFolder.${name} is not @JvmStatic`);
+}
 if (problems.length) {
   console.error(problems.join('\n'));
   process.exit(1);
 }
 console.log('background-sync: setEnabled, due and clearDue are @JvmStatic');
+console.log('away-folder: listBins, readFile, writeFile, deleteFile are @JvmStatic');

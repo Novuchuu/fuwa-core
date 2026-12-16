@@ -1,47 +1,49 @@
 //! An optional encrypted file in a folder the person picks. Off until they turn it on.
 //!
-//! The file is ciphertext. The key stays on this device and is shared only inside an already
-//! encrypted sync with a paired device. Fuwa does not upload the file and does not choose the folder.
-//! A lost device that never receives the new key cannot read a file written after the key moved on.
+//! The file is ciphertext. The key stays on this device and is shared inside encrypted sync with a paired
+//! device, or through a passphrase-protected export. Fuwa does not upload the file and does not choose the folder.
+
+mod io;
+mod key_share;
+mod store;
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use key_share::{unwrap_key, wrap_key};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+
+pub use store::{set_snapshot_keep, snapshot_keep};
 
 const MAGIC: &[u8] = b"FUWA1";
 const MAX_PLAIN: usize = 8 * 1024 * 1024;
 
 pub fn enabled(dir: &Path) -> bool {
-    folder(dir).is_some()
+    store::target(dir).is_some()
 }
 
 pub fn folder(dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join("away.path")).ok()?;
-    let path = PathBuf::from(text.trim());
-    if path.as_os_str().is_empty() || !path.is_absolute() || !path.is_dir() {
-        return None;
+    match store::target(dir)? {
+        store::Target::Path(p) => Some(p),
+        store::Target::Uri(_) => None,
     }
-    Some(path)
 }
 
-/// Turn the folder on, or pass `None` to turn it off. Off deletes the path, not the key, so turning
-/// it back on does not fork a second key. Nothing is written into the folder until a sync publishes.
+pub fn folder_label(dir: &Path) -> String {
+    store::display_label(dir)
+}
+
+/// Turn the folder on, or pass `None` to turn it off. Path may be a filesystem path or a `content://` tree URI.
 pub fn set_folder(dir: &Path, path: Option<&str>) -> Result<(), String> {
-    let file = dir.join("away.path");
     let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
-        let _ = std::fs::remove_file(file);
+        store::clear(dir)?;
         return Ok(());
     };
-    let chosen = PathBuf::from(path);
-    if !chosen.is_absolute() {
-        return Err("Choose a folder on this device.".into());
+    if path.starts_with("content://") {
+        store::set_uri(dir, path)?;
+    } else {
+        store::set_path(dir, path)?;
     }
-    if !chosen.is_dir() {
-        return Err("That folder isn't there.".into());
-    }
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    std::fs::write(&file, path).map_err(|e| e.to_string())?;
     let _ = ensure_key(dir)?;
     Ok(())
 }
@@ -77,7 +79,13 @@ fn write_key(dir: &Path, key: &[u8; 32]) -> Result<(), String> {
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
         f.write_all(key).map_err(|e| e.to_string())?;
         return Ok(());
     }
@@ -106,17 +114,44 @@ fn unhex(s: &str) -> Option<[u8; 32]> {
     Some(k)
 }
 
-/// The key of the device with the greater id. After every pair has exchanged, all four agree.
-pub fn agree(my_id: &str, my_key: &[u8; 32], their_id: &str, their_key: &[u8; 32]) -> [u8; 32] {
-    if their_id > my_id { *their_key } else { *my_key }
+pub fn export_key_code(dir: &Path, passphrase: &str) -> Result<String, String> {
+    let key = read_key(dir).ok_or("Turn on the away folder first.")?;
+    wrap_key(&key, passphrase)
 }
 
-/// Learn a paired device's key. Ignored while this device has the folder turned off.
+pub fn import_key_code(dir: &Path, passphrase: &str, blob: &str) -> Result<(), String> {
+    let key = unwrap_key(blob, passphrase)?;
+    write_key(dir, &key)?;
+    Ok(())
+}
+
+pub fn key_export_qr(blob: &str) -> Result<String, String> {
+    let svg = qrcode::QrCode::new(blob.as_bytes())
+        .map_err(|_| "Couldn't make a QR code.".to_string())?
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(200, 200)
+        .dark_color(qrcode::render::svg::Color("#2c2b36"))
+        .light_color(qrcode::render::svg::Color("#ffffff"))
+        .build();
+    Ok(svg)
+}
+
+/// The key of the device with the greater id. After every pair has exchanged, all four agree.
+pub fn agree(my_id: &str, my_key: &[u8; 32], their_id: &str, their_key: &[u8; 32]) -> [u8; 32] {
+    if their_id > my_id {
+        *their_key
+    } else {
+        *my_key
+    }
+}
+
 pub fn take_peer_key(dir: &Path, my_id: &str, their_id: &str, their_hex: &str) -> Result<(), String> {
     if !enabled(dir) {
         return Ok(());
     }
-    let Some(their) = unhex(their_hex) else { return Ok(()) };
+    let Some(their) = unhex(their_hex) else {
+        return Ok(());
+    };
     let mine = ensure_key(dir)?;
     let next = agree(my_id, &mine, their_id, &their);
     if next != mine {
@@ -131,7 +166,6 @@ pub fn note_key(dir: &Path, my_id: &str, their_id: &str, head: &Value) {
     }
 }
 
-/// Add this device's key to a hello, only while the folder is on. Older devices ignore the field.
 pub fn attach(dir: &Path, mut head: Value) -> Value {
     if enabled(dir) {
         if let Some(k) = key_hex(dir) {
@@ -154,7 +188,9 @@ fn seal(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce_b = [0u8; 12];
     getrandom::getrandom(&mut nonce_b).map_err(|e| e.to_string())?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
-    let ct = cipher.encrypt(Nonce::from_slice(&nonce_b), plain).map_err(|_| "Couldn't seal the file.".to_string())?;
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce_b), plain)
+        .map_err(|_| "Couldn't seal the file.".to_string())?;
     let mut out = Vec::with_capacity(MAGIC.len() + nonce_b.len() + ct.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&nonce_b);
@@ -169,42 +205,78 @@ fn open_sealed(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, String> {
     let nonce = &bytes[MAGIC.len()..MAGIC.len() + 12];
     let ct = &bytes[MAGIC.len() + 12..];
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
-    cipher.decrypt(Nonce::from_slice(nonce), ct).map_err(|_| "Couldn't read that file.".to_string())
+    cipher
+        .decrypt(Nonce::from_slice(nonce), ct)
+        .map_err(|_| "Couldn't read that file.".to_string())
 }
 
-/// Write this device's document as ciphertext. Does nothing useful while the folder is off.
 pub fn publish(dir: &Path, my_id: &str, plain: &[u8]) -> Result<(), String> {
-    let Some(folder) = folder(dir) else { return Err("Away from home is off.".into()) };
+    let Some(target) = store::target(dir) else {
+        return Err("Away from home is off.".into());
+    };
     if !safe_id(my_id) {
         return Err("bad device".into());
     }
     let key = ensure_key(dir)?;
     let sealed = seal(&key, plain)?;
-    let dest = folder.join(format!("fuwa-{my_id}.bin"));
-    let tmp = folder.join(format!("fuwa-{my_id}.bin.tmp"));
-    std::fs::write(&tmp, &sealed).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    let name = format!("fuwa-{my_id}.bin");
+    io::write_atomic(&target, &name, &sealed)?;
+    maybe_snapshot(dir, &target, my_id, &sealed)?;
     Ok(())
 }
 
-/// The other devices' documents. A file that does not open with this key is skipped.
+fn maybe_snapshot(dir: &Path, target: &store::Target, my_id: &str, sealed: &[u8]) -> Result<(), String> {
+    let keep = snapshot_keep(dir);
+    if keep == 0 {
+        return Ok(());
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let snap_name = format!("fuwa-{my_id}-snap-{ts}.bin");
+    let _ = io::write_atomic(target, &snap_name, sealed);
+    let mut snaps: Vec<String> = io::list_bins(target)?
+        .into_iter()
+        .filter_map(|id| {
+            id.strip_prefix(&format!("{my_id}-snap-"))
+                .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
+                .map(|s| s.to_string())
+        })
+        .collect();
+    snaps.sort();
+    while snaps.len() > keep {
+        let old = snaps.remove(0);
+        let _ = io::delete_file(target, &format!("fuwa-{my_id}-snap-{old}.bin"));
+    }
+    Ok(())
+}
+
+/// The other devices' documents. A file that does not open with this key is skipped. Missing or slow folders are skipped quietly.
 pub fn collect(dir: &Path, my_id: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let Some(folder) = folder(dir) else { return Ok(Vec::new()) };
-    let Some(key) = read_key(dir) else { return Ok(Vec::new()) };
-    let rd = std::fs::read_dir(&folder).map_err(|e| e.to_string())?;
+    let Some(target) = store::target(dir) else {
+        return Ok(Vec::new());
+    };
+    let Some(key) = read_key(dir) else {
+        return Ok(Vec::new());
+    };
+    let names = match io::list_bins(&target) {
+        Ok(n) => n,
+        Err(_) => return Ok(Vec::new()),
+    };
     let mut out = Vec::new();
-    for item in rd.flatten() {
-        let name = item.file_name().to_string_lossy().into_owned();
-        let Some(id) = name.strip_prefix("fuwa-").and_then(|s| s.strip_suffix(".bin")) else { continue };
-        if id == my_id || !safe_id(id) {
+    for id in names {
+        if id == my_id || !safe_id(&id) {
             continue;
         }
-        let bytes = std::fs::read(item.path()).map_err(|e| e.to_string())?;
+        let Ok(bytes) = io::read_file(&target, &format!("fuwa-{id}.bin")) else {
+            continue;
+        };
         if bytes.len() > MAX_PLAIN + 64 {
             continue;
         }
         if let Ok(plain) = open_sealed(&key, &bytes) {
-            out.push((id.to_string(), plain));
+            out.push((id, plain));
         }
         if out.len() == 8 {
             break;
@@ -240,6 +312,15 @@ mod tests {
     }
 
     #[test]
+    fn missing_folder_skips_collect_quietly() {
+        let dir = tmp("gone");
+        let folder = tmp("mount");
+        set_folder(&dir, Some(folder.to_str().unwrap())).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(collect(&dir, "aa").unwrap().is_empty());
+    }
+
+    #[test]
     fn four_devices_agree_on_one_key_and_the_folder_holds_only_ciphertext() {
         let folder = tmp("shared-folder");
         let ids = ["aaaa", "bbbb", "cccc", "dddd"];
@@ -247,7 +328,6 @@ mod tests {
         for d in &dirs {
             set_folder(d, Some(folder.to_str().unwrap())).unwrap();
         }
-        // A full exchange. The greatest id's key wins.
         for i in 0..ids.len() {
             for j in 0..ids.len() {
                 if i == j {
@@ -261,7 +341,12 @@ mod tests {
         for d in &dirs {
             assert_eq!(read_key(d).unwrap(), key);
         }
-        let plains = [b"title from a".as_slice(), b"title from b", b"title from c", b"title from d"];
+        let plains = [
+            b"title from a".as_slice(),
+            b"title from b",
+            b"title from c",
+            b"title from d",
+        ];
         for (d, (id, plain)) in dirs.iter().zip(ids.iter().zip(plains)) {
             publish(d, id, plain).unwrap();
         }
@@ -283,5 +368,16 @@ mod tests {
         wrong[0] ^= 0xff;
         let sample = std::fs::read(folder.join("fuwa-aaaa.bin")).unwrap();
         assert!(open_sealed(&wrong, &sample).is_err());
+    }
+
+    #[test]
+    fn passphrase_export_import_round_trip() {
+        let dir = tmp("wrap");
+        let folder = tmp("f");
+        set_folder(&dir, Some(folder.to_str().unwrap())).unwrap();
+        let blob = export_key_code(&dir, "tea-time").unwrap();
+        let other = tmp("other");
+        import_key_code(&other, "tea-time", &blob).unwrap();
+        assert_eq!(read_key(&dir).unwrap(), read_key(&other).unwrap());
     }
 }
