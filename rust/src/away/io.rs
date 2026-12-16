@@ -99,128 +99,221 @@ fn jni_env() -> Result<jni::AttachGuard<'static>, String> {
         let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
         let _ = VM.set(vm);
     }
-    VM.get().expect("JavaVM set above").attach_current_thread().map_err(|e| e.to_string())
+    let Some(vm) = VM.get() else {
+        return Err("JavaVM unavailable".into());
+    };
+    vm.attach_current_thread().map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "android")]
-fn android_ctx<'a>() -> Result<jni::objects::JObject<'a>, String> {
+fn android_ctx<'a>() -> jni::objects::JObject<'a> {
     let raw = ndk_context::android_context().context().cast();
-    Ok(unsafe { jni::objects::JObject::from_raw(raw) })
+    unsafe { jni::objects::JObject::from_raw(raw) }
+}
+
+/// Clear a pending Java exception. Android aborts the whole app if a thread goes back to Java,
+/// or a later JNI call runs, while an exception is still pending.
+#[cfg(target_os = "android")]
+fn clear_pending(env: &mut jni::JNIEnv) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
+
+/// `app.fuwa.core.AwayFolder`, looked up once. A native thread attached from Rust sees only the
+/// system class loader with `FindClass`, so load it through the app context's class loader.
+#[cfg(target_os = "android")]
+fn away_class(env: &mut jni::JNIEnv) -> Result<jni::objects::GlobalRef, String> {
+    static CLASS: std::sync::OnceLock<jni::objects::GlobalRef> = std::sync::OnceLock::new();
+    if let Some(c) = CLASS.get() {
+        return Ok(c.clone());
+    }
+    let found = load_away_class(env).or_else(|first| {
+        clear_pending(env);
+        env.find_class("app/fuwa/core/AwayFolder").map_err(|e| format!("{first}; {e}"))
+    });
+    let class = match found {
+        Ok(c) => c,
+        Err(e) => {
+            clear_pending(env);
+            return Err(format!("AwayFolder class not found: {e}"));
+        }
+    };
+    let global = env.new_global_ref(&class).map_err(|e| e.to_string());
+    clear_pending(env);
+    let global = global?;
+    let _ = CLASS.set(global.clone());
+    Ok(global)
+}
+
+#[cfg(target_os = "android")]
+fn load_away_class<'a>(env: &mut jni::JNIEnv<'a>) -> Result<jni::objects::JClass<'a>, String> {
+    let ctx = android_ctx();
+    let loader = env
+        .call_method(&ctx, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+        .and_then(|v| v.l())
+        .map_err(|e| e.to_string())?;
+    if loader.is_null() {
+        return Err("no class loader".into());
+    }
+    let name = env.new_string("app.fuwa.core.AwayFolder").map_err(|e| e.to_string())?;
+    let class = env
+        .call_method(
+            &loader,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[jni::objects::JValue::Object(&name)],
+        )
+        .and_then(|v| v.l())
+        .map_err(|e| e.to_string())?;
+    if class.is_null() {
+        return Err("class loader returned null".into());
+    }
+    Ok(jni::objects::JClass::from(class))
+}
+
+/// Run one JNI call to AwayFolder. Any failure (including a Rust panic inside the bridge) comes
+/// back as an error, and no Java exception is left pending.
+#[cfg(target_os = "android")]
+fn jni_call<T>(
+    f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject, &jni::objects::GlobalRef) -> Result<T, String>,
+) -> Result<T, String> {
+    let run = || -> Result<T, String> {
+        let mut env = jni_env()?;
+        clear_pending(&mut env);
+        let class = away_class(&mut env)?;
+        let ctx = android_ctx();
+        let out = f(&mut env, &ctx, &class);
+        clear_pending(&mut env);
+        out
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(r) => r,
+        Err(_) => Err("The away folder couldn't be used on this phone.".into()),
+    }
 }
 
 #[cfg(target_os = "android")]
 fn jni_list(uri: &str, app_dir: &str) -> Result<Vec<String>, String> {
-    let mut env = jni_env()?;
-    let ctx = android_ctx()?;
-    let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
-    let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
-    let arr = env
-        .call_static_method(
-            "app/fuwa/core/AwayFolder",
-            "listBins",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
-            &[
-                jni::objects::JValue::Object(&ctx),
-                jni::objects::JValue::Object(&uri_s),
-                jni::objects::JValue::Object(&sub_s),
-            ],
-        )
-        .map_err(|e| e.to_string())?
-        .l()
-        .map_err(|e| e.to_string())?;
-    let arr = jni::objects::JObjectArray::from(arr);
-    let len = env.get_array_length(&arr).map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    for i in 0..len {
-        let obj = env.get_object_array_element(&arr, i).map_err(|e| e.to_string())?;
-        let js = jni::objects::JString::from(obj);
-        let s = env.get_string(&js).map_err(|e| e.to_string())?;
-        out.push(s.into());
-    }
-    Ok(out)
+    jni_call(|env, ctx, class| {
+        let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
+        let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
+        let arr = env
+            .call_static_method(
+                class,
+                "listBins",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
+                &[
+                    jni::objects::JValue::Object(ctx),
+                    jni::objects::JValue::Object(&uri_s),
+                    jni::objects::JValue::Object(&sub_s),
+                ],
+            )
+            .map_err(|e| e.to_string())?
+            .l()
+            .map_err(|e| e.to_string())?;
+        if arr.is_null() {
+            return Ok(Vec::new());
+        }
+        let arr = jni::objects::JObjectArray::from(arr);
+        let len = env.get_array_length(&arr).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for i in 0..len {
+            let obj = env.get_object_array_element(&arr, i).map_err(|e| e.to_string())?;
+            if obj.is_null() {
+                continue;
+            }
+            let js = jni::objects::JString::from(obj);
+            let s = env.get_string(&js).map_err(|e| e.to_string())?;
+            out.push(s.into());
+        }
+        Ok(out)
+    })
 }
 
 #[cfg(target_os = "android")]
 fn jni_read(uri: &str, app_dir: &str, name: &str) -> Result<Vec<u8>, String> {
-    let mut env = jni_env()?;
-    let ctx = android_ctx()?;
-    let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
-    let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
-    let name_s = env.new_string(name).map_err(|e| e.to_string())?;
-    let arr = env
-        .call_static_method(
-            "app/fuwa/core/AwayFolder",
-            "readFile",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B",
-            &[
-                jni::objects::JValue::Object(&ctx),
-                jni::objects::JValue::Object(&uri_s),
-                jni::objects::JValue::Object(&sub_s),
-                jni::objects::JValue::Object(&name_s),
-            ],
-        )
-        .map_err(|e| e.to_string())?
-        .l()
-        .map_err(|e| e.to_string())?;
-    if arr.is_null() {
-        return Err("Couldn't read that file.".into());
-    }
-    let arr = jni::objects::JByteArray::from(arr);
-    let len = env.get_array_length(&arr).map_err(|e| e.to_string())?;
-    let mut out = vec![0i8; len as usize];
-    env.get_byte_array_region(&arr, 0, &mut out)
-        .map_err(|e| e.to_string())?;
-    Ok(out.into_iter().map(|b| b as u8).collect())
+    jni_call(|env, ctx, class| {
+        let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
+        let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
+        let name_s = env.new_string(name).map_err(|e| e.to_string())?;
+        let arr = env
+            .call_static_method(
+                class,
+                "readFile",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B",
+                &[
+                    jni::objects::JValue::Object(ctx),
+                    jni::objects::JValue::Object(&uri_s),
+                    jni::objects::JValue::Object(&sub_s),
+                    jni::objects::JValue::Object(&name_s),
+                ],
+            )
+            .map_err(|e| e.to_string())?
+            .l()
+            .map_err(|e| e.to_string())?;
+        if arr.is_null() {
+            return Err("Couldn't read that file.".into());
+        }
+        let arr = jni::objects::JByteArray::from(arr);
+        let len = env.get_array_length(&arr).map_err(|e| e.to_string())?;
+        let mut out = vec![0i8; len as usize];
+        env.get_byte_array_region(&arr, 0, &mut out)
+            .map_err(|e| e.to_string())?;
+        Ok(out.into_iter().map(|b| b as u8).collect())
+    })
 }
 
 #[cfg(target_os = "android")]
 fn jni_write(uri: &str, app_dir: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
-    let mut env = jni_env()?;
-    let ctx = android_ctx()?;
-    let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
-    let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
-    let name_s = env.new_string(name).map_err(|e| e.to_string())?;
-    let jbytes = env.byte_array_from_slice(bytes).map_err(|e| e.to_string())?;
-    let ok = env
-        .call_static_method(
-            "app/fuwa/core/AwayFolder",
-            "writeFile",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Z",
-            &[
-                jni::objects::JValue::Object(&ctx),
-                jni::objects::JValue::Object(&uri_s),
-                jni::objects::JValue::Object(&sub_s),
-                jni::objects::JValue::Object(&name_s),
-                jni::objects::JValue::Object(&jbytes),
-            ],
-        )
-        .map_err(|e| e.to_string())?
-        .z()
-        .map_err(|e| e.to_string())?;
-    if ok {
-        Ok(())
-    } else {
-        Err("Couldn't write to that folder.".into())
-    }
+    jni_call(|env, ctx, class| {
+        let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
+        let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
+        let name_s = env.new_string(name).map_err(|e| e.to_string())?;
+        let jbytes = env.byte_array_from_slice(bytes).map_err(|e| e.to_string())?;
+        let ok = env
+            .call_static_method(
+                class,
+                "writeFile",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Z",
+                &[
+                    jni::objects::JValue::Object(ctx),
+                    jni::objects::JValue::Object(&uri_s),
+                    jni::objects::JValue::Object(&sub_s),
+                    jni::objects::JValue::Object(&name_s),
+                    jni::objects::JValue::Object(&jbytes),
+                ],
+            )
+            .map_err(|e| e.to_string())?
+            .z()
+            .map_err(|e| e.to_string())?;
+        if ok {
+            Ok(())
+        } else {
+            Err("Couldn't write to that folder.".into())
+        }
+    })
 }
 
 #[cfg(target_os = "android")]
 fn jni_delete(uri: &str, app_dir: &str, name: &str) -> Result<(), String> {
-    let mut env = jni_env()?;
-    let ctx = android_ctx()?;
-    let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
-    let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
-    let name_s = env.new_string(name).map_err(|e| e.to_string())?;
-    let _ = env.call_static_method(
-        "app/fuwa/core/AwayFolder",
-        "deleteFile",
-        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
-        &[
-            jni::objects::JValue::Object(&ctx),
-            jni::objects::JValue::Object(&uri_s),
-            jni::objects::JValue::Object(&sub_s),
-            jni::objects::JValue::Object(&name_s),
-        ],
-    );
-    Ok(())
+    jni_call(|env, ctx, class| {
+        let uri_s = env.new_string(uri).map_err(|e| e.to_string())?;
+        let sub_s = env.new_string(app_dir).map_err(|e| e.to_string())?;
+        let name_s = env.new_string(name).map_err(|e| e.to_string())?;
+        env.call_static_method(
+            class,
+            "deleteFile",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[
+                jni::objects::JValue::Object(ctx),
+                jni::objects::JValue::Object(&uri_s),
+                jni::objects::JValue::Object(&sub_s),
+                jni::objects::JValue::Object(&name_s),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
 }
