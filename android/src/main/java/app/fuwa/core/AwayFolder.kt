@@ -92,7 +92,7 @@ object AwayFolder {
       val again = root.findFile(appDir)
       if (again != null && again.isDirectory) return again
     }
-    made
+    return made
   }
 
   private fun tree(context: Context, treeUri: String): DocumentFile? {
