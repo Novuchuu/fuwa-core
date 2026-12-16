@@ -1,6 +1,24 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { onDesktopApp, syncForget, syncRevoke, syncOffer, syncOfferCancel, syncPair, syncPairAt, syncRememberDirect, syncAway, syncAwaySet, openCamera, type PairOffer } from '../native';
+  import {
+    onDesktopApp,
+    onPhone,
+    syncForget,
+    syncRevoke,
+    syncOffer,
+    syncOfferCancel,
+    syncPair,
+    syncPairAt,
+    syncRememberDirect,
+    syncAway,
+    syncAwaySet,
+    pickAwayFolder,
+    syncAwayKeyExport,
+    syncAwayKeyImport,
+    syncAwaySnapshots,
+    openCamera,
+    type PairOffer
+  } from '../native';
   import type { Sync } from '../sync.svelte';
   import { newerVersion, phoneUpdate, sameAppPeer } from '../versions';
 
@@ -112,6 +130,12 @@
   let awayPath = $state('');
   let awayOn = $state(false);
   let awayNote = $state('');
+  let awaySnaps = $state(0);
+  let awayPass = $state('');
+  let awayCode = $state('');
+  let awayKeyText = $state('');
+  let awayKeyQr = $state('');
+  let awayKeyMsg = $state('');
   async function useDirect() {
     msg = '';
     const host = direct.trim();
@@ -133,10 +157,27 @@
     const result = await syncRememberDirect(host);
     msg = result === 'ok' ? 'Saved. The next sync will try this address.' : 'This app has not added hotspot or USB addresses yet.';
   }
+  async function chooseAwayFolder() {
+    awayNote = '';
+    const picked = await pickAwayFolder();
+    if (!picked) {
+      awayNote = 'No folder chosen.';
+      return;
+    }
+    awayPath = picked;
+    const result = await syncAwaySet(picked);
+    if (result === 'missing') {
+      awayNote = 'This app has not added the away folder yet.';
+      return;
+    }
+    awayOn = true;
+    awayNote = 'Saved. Everything is encrypted before it leaves this device.';
+  }
+
   async function setAway(on: boolean) {
     if (on && !awayPath.trim()) {
       awayOn = false;
-      awayNote = 'Type a folder on this device first. Nothing is sent anywhere.';
+      awayNote = 'Pick a folder first — for example one in Google Drive.';
       return;
     }
     const result = await syncAwaySet(on ? awayPath.trim() : null);
@@ -146,7 +187,35 @@
       return;
     }
     awayOn = on;
-    awayNote = on ? 'An encrypted file in that folder. Only devices you already paired can read it.' : '';
+    awayNote = on
+      ? 'Encrypted blobs only. Paired devices share the key; or export it below for a new device.'
+      : '';
+    if (on && awaySnaps > 0) await syncAwaySnapshots(awaySnaps);
+  }
+
+  async function exportAwayKey() {
+    awayKeyMsg = '';
+    awayKeyText = '';
+    awayKeyQr = '';
+    const out = await syncAwayKeyExport(awayPass);
+    if (!out?.text) {
+      awayKeyMsg = 'Could not export. Turn the folder on and try a longer passphrase.';
+      return;
+    }
+    awayKeyText = out.text;
+    awayKeyQr = out.qr;
+    awayKeyMsg = 'Scan or copy this code on the other device, then import with the same passphrase.';
+  }
+
+  async function importAwayKey() {
+    awayKeyMsg = '';
+    const ok = await syncAwayKeyImport(awayPass, awayCode.trim());
+    awayKeyMsg = ok === 'ok' ? 'Key installed on this device.' : 'Wrong passphrase or code.';
+  }
+
+  async function setAwaySnaps(n: number) {
+    awaySnaps = n;
+    if (awayOn) await syncAwaySnapshots(n);
   }
   async function pairCode() {
     msg = '';
@@ -278,8 +347,35 @@
     {#if sync.backgroundNote}<p class="sub note">{sync.backgroundNote}</p>{/if}
 
     <div class="card padded">
-      <label class="toggle bare"><span><b>Sync away from home</b><small>Off unless you turn it on. Ciphertext only, in a folder you choose. Nothing is uploaded.</small></span><input type="checkbox" checked={awayOn} onchange={(e) => setAway(e.currentTarget.checked)} /></label>
-      <input class="addr" type="text" autocomplete="off" placeholder="Folder on this device" aria-label="Folder for the encrypted file" bind:value={awayPath} />
+      <label class="toggle bare"
+        ><span
+          ><b>Away folder (optional)</b><small
+            >Pick a folder, like one in Google Drive. Everything is encrypted before it leaves this device. Fuwa never
+            signs in to Google — it is just a folder your phone or PC already has.</small
+          ></span
+        ><input type="checkbox" checked={awayOn} onchange={(e) => setAway(e.currentTarget.checked)} /></label
+      >
+      <p class="sub addr-show" aria-live="polite">{awayPath ? awayPath : onPhone() ? 'No folder picked yet.' : 'No folder chosen yet.'}</p>
+      <button class="btn sm" type="button" onclick={chooseAwayFolder}>{onPhone() ? 'Pick folder' : 'Choose folder'}</button>
+      <label class="toggle bare snap"
+        ><span><b>Extra encrypted copies in that folder</b><small>Off by default. Keep the last few sealed backups (up to 5).</small></span
+        ><input
+          type="checkbox"
+          checked={awaySnaps > 0}
+          onchange={(e) => setAwaySnaps(e.currentTarget.checked ? 5 : 0)}
+        /></label
+      >
+      <details class="away-key">
+        <summary>Away key for a device that is not paired yet</summary>
+        <p class="sub">Export on a device that already has the folder on, import on the new one. The raw key never touches the folder.</p>
+        <input class="addr" type="password" autocomplete="off" placeholder="Passphrase" aria-label="Away key passphrase" bind:value={awayPass} />
+        <button class="btn sm" type="button" onclick={exportAwayKey}>Export code</button>
+        <button class="btn sm" type="button" onclick={importAwayKey}>Import code</button>
+        <textarea class="addr" rows="3" placeholder="Paste export code here" aria-label="Away key export code" bind:value={awayCode}></textarea>
+        {#if awayKeyText}<textarea class="addr" rows="2" readonly aria-label="Exported away key">{awayKeyText}</textarea>{/if}
+        {#if awayKeyQr && okSvg(awayKeyQr)}<div class="qr" role="img" aria-label="Away key QR code">{@html awayKeyQr}</div>{/if}
+        {#if awayKeyMsg}<p class="sub">{awayKeyMsg}</p>{/if}
+      </details>
       {#if awayNote}<p class="sub">{awayNote}</p>{/if}
     </div>
 

@@ -462,7 +462,7 @@ fn fold_away(
     }
     save_doc(data_dir, &doc)?;
     let saved = serde_json::to_string(&strip_fp(doc.clone())).map_err(|e| e.to_string())?;
-    crate::away::publish(sync_dir, &keys.id(), saved.as_bytes())?;
+    let _ = crate::away::publish(sync_dir, &keys.id(), saved.as_bytes());
     *mine = strip_fp(doc);
     Ok(true)
 }
