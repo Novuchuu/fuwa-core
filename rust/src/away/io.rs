@@ -132,9 +132,8 @@ fn jni_list(uri: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for i in 0..len {
         let obj = env.get_object_array_element(&arr, i).map_err(|e| e.to_string())?;
-        let s = env
-            .get_string(&jni::objects::JString::from(obj))
-            .map_err(|e| e.to_string())?;
+        let js = jni::objects::JString::from(obj);
+        let s = env.get_string(&js).map_err(|e| e.to_string())?;
         out.push(s.into());
     }
     Ok(out)
