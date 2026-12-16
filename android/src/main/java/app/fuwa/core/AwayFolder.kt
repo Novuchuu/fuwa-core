@@ -43,7 +43,7 @@ object AwayFolder {
     if (!safeName(fileName)) return false
     val tree = tree(context, treeUri) ?: return false
     val tmpName = "$fileName.tmp"
-    try {
+    return try {
       tree.findFile(tmpName)?.delete()
       tree.findFile(fileName)?.delete()
       val tmp = tree.createFile("application/octet-stream", tmpName) ?: return false
