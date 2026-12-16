@@ -10,9 +10,9 @@ import androidx.documentfile.provider.DocumentFile
  */
 object AwayFolder {
   @JvmStatic
-  fun listBins(context: Context, treeUri: String): Array<String> {
-    val tree = tree(context, treeUri) ?: return emptyArray()
-  val out = ArrayList<String>()
+  fun listBins(context: Context, treeUri: String, appDir: String): Array<String> {
+    val tree = workTree(context, treeUri, appDir) ?: return emptyArray()
+    val out = ArrayList<String>()
     for (child in tree.listFiles()) {
       val name = child.name ?: continue
       val id = when {
@@ -28,9 +28,9 @@ object AwayFolder {
   }
 
   @JvmStatic
-  fun readFile(context: Context, treeUri: String, fileName: String): ByteArray? {
+  fun readFile(context: Context, treeUri: String, appDir: String, fileName: String): ByteArray? {
     if (!safeName(fileName)) return null
-    val doc = tree(context, treeUri)?.findFile(fileName) ?: return null
+    val doc = workTree(context, treeUri, appDir)?.findFile(fileName) ?: return null
     return try {
       context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
     } catch (_: Exception) {
@@ -39,9 +39,9 @@ object AwayFolder {
   }
 
   @JvmStatic
-  fun writeFile(context: Context, treeUri: String, fileName: String, bytes: ByteArray): Boolean {
+  fun writeFile(context: Context, treeUri: String, appDir: String, fileName: String, bytes: ByteArray): Boolean {
     if (!safeName(fileName)) return false
-    val tree = tree(context, treeUri) ?: return false
+    val tree = workTree(context, treeUri, appDir) ?: return false
     val tmpName = "$fileName.tmp"
     return try {
       tree.findFile(tmpName)?.delete()
@@ -54,7 +54,6 @@ object AwayFolder {
       }
       val renamed = tmp.renameTo(fileName)
       if (renamed) return true
-      // Some providers don't support rename: copy via new file
       val dest = tree.createFile("application/octet-stream", fileName) ?: return false
       context.contentResolver.openOutputStream(dest.uri)?.use { it.write(bytes) } ?: return false
       tmp.delete()
@@ -65,9 +64,19 @@ object AwayFolder {
   }
 
   @JvmStatic
-  fun deleteFile(context: Context, treeUri: String, fileName: String): Boolean {
+  fun deleteFile(context: Context, treeUri: String, appDir: String, fileName: String): Boolean {
     if (!safeName(fileName)) return false
-    return tree(context, treeUri)?.findFile(fileName)?.delete() == true
+    return workTree(context, treeUri, appDir)?.findFile(fileName)?.delete() == true
+  }
+
+  private fun workTree(context: Context, treeUri: String, appDir: String): DocumentFile? {
+    val root = tree(context, treeUri) ?: return null
+  if (appDir.isBlank()) return root
+    var sub = root.findFile(appDir)
+    if (sub == null || !sub.isDirectory) {
+      sub = root.createDirectory(appDir)
+    }
+    return sub
   }
 
   private fun tree(context: Context, treeUri: String): DocumentFile? {

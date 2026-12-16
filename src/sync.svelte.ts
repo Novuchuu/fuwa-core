@@ -256,13 +256,36 @@ export function createSync<D>(a: SyncAdapter<D>) {
     return m.includes('reach') || m.includes('wi-fi') || m.includes('wifi') || m.includes('hotspot') || m.includes('cable') || m.includes('local network');
   }
 
-  /** When the devices cannot see each other, merge what they left in the encrypted folder. Off unless that folder is on. */
-  async function tryAway(id: string): Promise<boolean> {
-    if (typeof syncAway !== 'function' || typeof syncAwayCollect !== 'function') return false;
-    const state = await syncAway().catch(() => ({ on: false, path: '' }));
-    if (!state.on) return false;
+  async function awayEnabled(): Promise<boolean> {
+    if (typeof syncAway !== 'function') return false;
+    return (await syncAway().catch(() => ({ on: false, path: '' }))).on;
+  }
+
+  function awayPlain(): string {
+    return JSON.stringify(withoutFingerprint(a.synced()));
+  }
+
+  let awayPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  function scheduleAwayPublish(): void {
+    if (typeof syncAwayPublish !== 'function') return;
+    if (awayPublishTimer) clearTimeout(awayPublishTimer);
+    awayPublishTimer = setTimeout(() => void publishAwayQuiet(), 10_000);
+  }
+
+  async function publishAwayQuiet(): Promise<void> {
+    awayPublishTimer = null;
+    if (!(await awayEnabled())) return;
+    try {
+      await syncAwayPublish(awayPlain());
+    } catch (e) {
+      logNote('folder', 'fail', `Could not update the away folder: ${(e as Error).message || 'unknown error'}`);
+    }
+  }
+
+  /** Merge other devices' sealed files from the folder. Skips when nothing changed (no save loop). */
+  async function mergeAwayFolder(logId: string): Promise<boolean> {
+    if (typeof syncAwayCollect !== 'function' || !(await awayEnabled())) return false;
     const parts = await syncAwayCollect().catch(() => [] as { id: string; data: string }[]);
-    if (!parts.length) return false;
     const before = withoutFingerprint(a.synced());
     let merged = before;
     let used = 0;
@@ -276,14 +299,41 @@ export function createSync<D>(a: SyncAdapter<D>) {
         /* a file that isn't this app's document */
       }
     }
-    if (!used) return false;
-    maybeSnapshot(id, before, merged);
+    if (!used || same(before, merged)) return false;
+    maybeSnapshot(logId, before, merged);
     a.apply(merged);
-    noteCame(id, before, merged);
+    noteCame(logId, before, merged);
     if (!(await a.saveNow())) throw new Error("Synced, but this device couldn't save. Free up some space.");
-    if (typeof syncAwayPublish === 'function') await syncAwayPublish(JSON.stringify(merged)).catch(() => {});
-    logNote(id, 'ok', `Synced with ${peerName(id)} from the folder.`);
+    try {
+      await syncAwayPublish(JSON.stringify(merged));
+    } catch (e) {
+      logNote('folder', 'fail', `Could not update the away folder: ${(e as Error).message || 'unknown error'}`);
+    }
+    logNote(logId, 'ok', `Synced with ${peerName(logId)} from the folder.`);
     return true;
+  }
+
+  async function awayFolderTick(): Promise<void> {
+    if (sync.busy || !(await awayEnabled())) return;
+    try {
+      const merged = await mergeAwayFolder('folder');
+      if (!merged) await publishAwayQuiet();
+    } catch {
+      /* folder missing or slow: next tick */
+    }
+  }
+
+  async function tryAway(id: string): Promise<boolean> {
+    try {
+      return await mergeAwayFolder(id);
+    } catch {
+      return false;
+    }
+  }
+
+  function afterLanSync(): void {
+    scheduleAwayPublish();
+    void awayFolderTick();
   }
 
   /** Sync with one paired device. Throws a message fit to show. */
@@ -307,6 +357,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
           sync.msg = '';
           return 'done';
         }
+        void publishAwayQuiet();
         throw e;
       }
       const mine = withoutFingerprint(a.synced());
@@ -348,6 +399,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
       await syncFinish(finishText, []);
       sync.msg = '';
       logNote(id, 'ok', `Synced with ${peerName(id)}.`);
+      afterLanSync();
       return 'done';
       } catch (e) {
         const message = e instanceof Error ? e.message : "The sync didn't finish.";
@@ -357,6 +409,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
     } finally {
       sync.busy = '';
       await refreshPeers();
+      void awayFolderTick();
     }
   }
 
@@ -375,6 +428,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
         /* not home, or the other app is closed: next time */
       }
     }
+    await awayFolderTick();
   }
 
   /** Phone, while the app is open: sync every few minutes, and about 20 seconds after a change. */
@@ -383,6 +437,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
     const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
     const every = setInterval(() => visible() && autoSyncNow(), 3 * 60_000);
     let soon: ReturnType<typeof setTimeout> | null = null;
+    const stopAwaySave = a.onChange(() => scheduleAwayPublish());
     const stopHook = a.onChange(() => {
       if (!sync.auto || !sync.peers.length) return;
       if (soon) clearTimeout(soon);
@@ -394,11 +449,13 @@ export function createSync<D>(a: SyncAdapter<D>) {
         }
       }, 20_000);
     });
-    setTimeout(() => autoSyncNow(), 1500);
+    setTimeout(() => void autoSyncNow(), 1500);
     return () => {
       clearInterval(every);
       if (soon) clearTimeout(soon);
       stopHook();
+      stopAwaySave();
+      if (awayPublishTimer) clearTimeout(awayPublishTimer);
     };
   }
 
@@ -446,6 +503,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
           noteCame(String(p.id), before, applied);
           const saved = await a.saveNow();
           if (saved && !retry) logNote(String(p.id), 'ok', `Synced with ${peerName(String(p.id))}.`);
+          if (saved) afterLanSync();
           syncReply('merged', saved ? 'ok' : '');
         } catch {
           logNote(String(p.id), 'fail', "The sync didn't finish.");
@@ -586,7 +644,11 @@ export function createSync<D>(a: SyncAdapter<D>) {
     downloadRelease,
     saveInstallerForPc,
     versionState: (p: SyncPeer) => versionState(p, sync.me),
-    peerStatus: a.peerStatus
+    peerStatus: a.peerStatus,
+    scheduleAwayPublish,
+    publishAwayNow: publishAwayQuiet,
+    awayFolderTick,
+    mergeAwayFromFolder: mergeAwayFolder
   };
 }
 

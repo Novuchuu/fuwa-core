@@ -23,7 +23,10 @@ vi.mock('../src/native', () => ({
   },
   syncGetUpdate: async () => '',
   installUpdate: () => 'ok',
-  pcTrayStatus: () => {}
+  pcTrayStatus: () => {},
+  syncAway: async () => ({ on: false, path: '' }),
+  syncAwayCollect: async () => [],
+  syncAwayPublish: async () => {}
 }));
 
 import { createSync } from '../src/sync.svelte';
