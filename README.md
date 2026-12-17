@@ -36,6 +36,9 @@ The app's folder sits next to this one (`Documents\fuwa-plan` and `Documents\fuw
   `java.srcDir(file("../../../../../../fuwa-core/android/src/main/java"))` (the sibling folder, same place as the crate).
   `MainActivity` keeps `enableEdgeToEdge()`, then calls `padForSystemBars()` after `super.onCreate`. Leave the window
   background as that app's page colour.
+  For Wi-Fi pairing, declare `android.permission.ACCESS_LOCAL_NETWORK`, keep a
+  `LocalNetworkPermission(this)` field in `MainActivity`, and call its `attach(webView)` in
+  `onWebViewCreate`. Android 17 and later can then ask for access when the user pairs or taps **Sync now**.
 - **Look**: the app's `app.css` starts with its font imports, then `@import "@fuwa/core/look/tokens.css";` and
   `@import "@fuwa/core/look/base.css";`, then its own layout. The fonts stay in the app (`@fontsource/shippori-mincho`
   400/500 and `@fontsource/zen-maru-gothic` 400/500/700 in its `package.json`), because this folder has no
@@ -59,6 +62,10 @@ Each app passes its ports in `AppInfo` from that app's `lib.rs`, so two Fuwa app
 | Cards | `app.fuwacards` | http://localhost:1470 | 47325 | 47326 |
 
 `SYNC_FORMAT` stays in that same `lib.rs`. Core does not define it. Pick the next free pair for a new app and add it to this table.
+
+For Linux and Android, open the same app on both devices. On Linux, choose **Settings → Sync → Show a code**.
+If the phone cannot discover it, enter the six digits and the displayed local address under **Direct address**.
+QR and direct pairing need the app's TCP port. Automatic discovery also needs its UDP port on the trusted LAN.
 
 ## Background sync on Windows
 

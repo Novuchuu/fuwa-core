@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -512,6 +512,13 @@ fn their_app_id(h: &Value) -> String {
     safe_app_id(h.get("app").and_then(Value::as_str))
 }
 
+const WRONG_APP: &str = "Open the same Fuwa app on both devices and try again.";
+
+fn matches_app(h: &Value) -> bool {
+    // Older peers omitted the app slug.
+    h.get("app").is_none_or(|app| app.as_str() == Some(crate::app().slug))
+}
+
 fn looks_like_raw_id(name: &str, id: &str) -> bool {
     if name.is_empty() {
         return true;
@@ -561,8 +568,12 @@ fn stale_peer(p: &Peer, now: u64) -> bool {
 }
 
 fn merge_peer(kept: Peer, other: Peer) -> Peer {
-    let newer = if other.last >= kept.last { other.clone() } else { kept.clone() };
-    let older = if other.last >= kept.last { kept.clone() } else { other.clone() };
+    // A new pairing proves the endpoint even before its first successful sync.
+    let (newer, older) = if other.last.max(other.since) >= kept.last.max(kept.since) {
+        (other.clone(), kept.clone())
+    } else {
+        (kept.clone(), other.clone())
+    };
     let (name_a, name_b) = (clean_name(Some(&kept.name), ""), clean_name(Some(&other.name), ""));
     let id = id_for_key(&kept.key)
         .or_else(|| id_for_key(&other.key))
@@ -1207,6 +1218,7 @@ pub struct HostState {
 #[derive(Serialize, Debug)]
 pub struct PairOffer {
     pub link: String,
+    pub host: String,
     pub code: String,
     pub svg: String,
     pub seconds: u64,
@@ -1217,8 +1229,7 @@ impl HostState {
     pub fn offer(&self, keys: &Keys) -> Res<PairOffer> {
         let r = random::<4>()?;
         let code = format!("{:06}", u32::from_be_bytes(r) % 1_000_000);
-        *self.pairing.lock().unwrap() = Some(Pairing { code: code.clone(), until: Instant::now() + Duration::from_secs(PAIR_SECONDS), misses: 0 });
-        let ip = lan_ip().ok_or("This device isn't on a network right now.")?;
+        let ip = lan_ip().ok_or("Connect to a local Wi-Fi network or hotspot to show a pairing code.")?;
         let link = format!(
             "{}://pair?h={ip}&p={}&k={}&c={code}&n={}",
             crate::app().scheme,
@@ -1234,7 +1245,8 @@ impl HostState {
             .dark_color(qrcode::render::svg::Color("#2c2b36"))
             .light_color(qrcode::render::svg::Color("#ffffff"))
             .build();
-        Ok(PairOffer { link, code, svg, seconds: PAIR_SECONDS })
+        *self.pairing.lock().unwrap() = Some(Pairing { code: code.clone(), until: Instant::now() + Duration::from_secs(PAIR_SECONDS), misses: 0 });
+        Ok(PairOffer { link, host: ip, code, svg, seconds: PAIR_SECONDS })
     }
 
     pub fn name(&self) -> String {
@@ -1379,7 +1391,10 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
                 return Ok(());
             }
             unrevoke(&st.dir, &id);
-            remember(&st.dir, Peer { id: id.clone(), name: name.clone(), key: hex(&c.remote), host: peer_ip, port, kind, since: now_ms(), ..Default::default() })?;
+            remember(&st.dir, Peer {
+                id: id.clone(), name: name.clone(), key: hex(&c.remote), host: peer_ip, port, kind,
+                since: now_ms(), app_id: crate::app().slug.into(), ..Default::default()
+            })?;
             // Tell it about this device's other devices first, so they aren't sent back to it as new.
             c.send(&with_intros(&st.dir, json!({"t": "paired", "name": st.name(), "id": keys.id(), "kind": MY_KIND})), &[])?;
             take_introductions(&st.dir, &keys.id(), &id, &name, &h);
@@ -1495,6 +1510,10 @@ fn expand_if_delta(dir: &Path, id: &str, text: &str) -> Res<String> {
 /// Returns how many files moved, and the port the other device listens on (0 if it doesn't).
 fn host_sync(st: &HostState, ui: &dyn Host, c: &mut Chan, id: &str, me: &str, their_name: &str) -> Res<(usize, u16)> {
     let (h, _) = c.expect("hello")?;
+    if !matches_app(&h) {
+        c.send(&json!({"t": "error", "msg": WRONG_APP}), &[])?;
+        return Err(WRONG_APP.into());
+    }
     crate::away::note_key(&st.dir, me, id, &h);
     // Answer with this device's list as it was, then take theirs.
     let intros = introductions(&st.dir);
@@ -1721,53 +1740,63 @@ pub fn pair(dir: &Path, keys: &Keys, t: &Target, my_name: &str) -> Res<Peer> {
     let (h, _) = c.expect("paired")?;
     let name = clean_name(h.get("name").and_then(Value::as_str), "PC");
     let kind = their_kind(&h);
-    let p = Peer { id: device_id(&c.remote), name, key: hex(&c.remote), host: t.host.clone(), port: t.port, kind, since: now_ms(), ..Default::default() };
+    let p = Peer {
+        id: device_id(&c.remote), name, key: hex(&c.remote), host: t.host.clone(), port: t.port, kind,
+        since: now_ms(), app_id: crate::app().slug.into(), ..Default::default()
+    };
     unrevoke(dir, &p.id);
     remember(dir, p.clone())?;
     take_introductions(dir, &keys.id(), &p.id, &p.name, &h);
     Ok(p)
 }
 
-/// Ask the local network for a Fuwa Focus PC that `want(id, pairing)` accepts. Returns its address, port and id.
-fn probe_discovery(sock: &UdpSocket, port: u16) {
+fn ask_network(want: impl Fn(&str, bool) -> bool) -> Option<(String, u16, String)> {
     let addrs = crate::lan::lan_ipv4_list_for_discovery();
-    let targets = crate::lan::discovery_broadcasts(&addrs);
-    let _ = sock.set_broadcast(true);
-    for b in &targets {
-        let _ = sock.send_to(b"FUWA?1", (*b, port));
+    let mut probes = vec![(Ipv4Addr::UNSPECIFIED, crate::lan::discovery_broadcasts(&addrs))];
+    for addr in addrs {
+        probes.push((addr.0, crate::lan::discovery_broadcasts(&[addr])));
     }
-    for (ip, _) in &addrs {
-        if let Ok(per) = UdpSocket::bind((*ip, 0)) {
-            let _ = per.set_broadcast(true);
-            for b in &targets {
-                let _ = per.send_to(b"FUWA?1", (*b, port));
-            }
-        }
-    }
+    query_discovery(probes, crate::app().discovery_port, want)
 }
 
-fn ask_network(want: impl Fn(&str, bool) -> bool) -> Option<(String, u16, String)> {
-    let sock = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
-    sock.set_broadcast(true).ok()?;
-    sock.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
-    let until = Instant::now() + Duration::from_millis(1600);
+fn query_discovery(
+    probes: Vec<(Ipv4Addr, Vec<Ipv4Addr>)>,
+    port: u16,
+    want: impl Fn(&str, bool) -> bool,
+) -> Option<(String, u16, String)> {
+    // Replies are unicast to each probe's source port. Keep every sending socket listening.
+    let sockets: Vec<_> = probes.into_iter().filter_map(|(ip, targets)| {
+        let sock = UdpSocket::bind((ip, 0)).ok()?;
+        sock.set_broadcast(true).ok()?;
+        sock.set_nonblocking(true).ok()?;
+        Some((sock, targets))
+    }).collect();
+    if sockets.is_empty() {
+        return None;
+    }
     let mut buf = [0u8; 128];
-    let disc = crate::app().discovery_port;
-    while Instant::now() < until {
-        probe_discovery(&sock, disc);
-        while let Ok((n, from)) = sock.recv_from(&mut buf) {
-            if !is_local(from.ip()) {
-                continue;
+    for _ in 0..4 {
+        for (sock, targets) in &sockets {
+            for target in targets {
+                let _ = sock.send_to(b"FUWA?1", (*target, port));
             }
-            let msg = String::from_utf8_lossy(&buf[..n]).to_string();
-            let parts: Vec<&str> = msg.split(' ').collect();
-            if let ["FUWA!1", id, port, flag] = parts[..] {
-                if let Ok(port) = port.parse() {
-                    if safe_id(id) && want(id, flag == "pairing") {
-                        return Some((from.ip().to_string(), port, id.to_string()));
-                    }
+        }
+        let until = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < until {
+            for (sock, _) in &sockets {
+                let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+                if !is_local(from.ip()) {
+                    continue;
+                }
+                let Ok(msg) = std::str::from_utf8(&buf[..n]) else { continue };
+                let parts: Vec<_> = msg.split(' ').collect();
+                let ["FUWA!1", id, port, flag] = parts[..] else { continue };
+                let Ok(port) = port.parse::<u16>() else { continue };
+                if port != 0 && safe_id(id) && want(id, flag == "pairing") {
+                    return Some((from.ip().to_string(), port, id.to_string()));
                 }
             }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
     None
@@ -1780,7 +1809,9 @@ pub fn discover(id: &str) -> Option<(String, u16)> {
 
 /// Pair with the PC on this network that's showing a code, from the code typed in by hand.
 pub fn pair_code(dir: &Path, keys: &Keys, code: &str, my_name: &str) -> Res<Peer> {
-    let (host, port, _) = ask_network(|_, pairing| pairing).ok_or("Couldn't find a device showing a code. Is it on the same Wi-Fi?")?;
+    let me = keys.id();
+    let (host, port, _) = ask_network(|id, pairing| pairing && id != me)
+        .ok_or("Couldn't find the other device. Check that both are on the same Wi-Fi, or enter the address shown with the code.")?;
     pair(dir, keys, &Target { host, port, code: code.to_string(), key: String::new(), name: String::new(), kind: String::new() }, my_name)
 }
 
@@ -1808,13 +1839,24 @@ pub struct Opened {
     pub compat: bool,
 }
 
+fn peer_port(peer: &Peer) -> u16 {
+    // Older shared pairings copied the first app's port, sometimes before it sent an app id.
+    if peer.port == 0 || (!peer.app_id.is_empty() && peer.app_id != crate::app().slug)
+        || (peer.app_id.is_empty() && matches!(peer.port, 47321 | 47323 | 47325 | 47331))
+    {
+        crate::app().tcp_port
+    } else {
+        peer.port
+    }
+}
+
 /// Reach a paired device and prove it's the same one.
 /// The last address, then discovery, then an address the person typed, then a hotspot or USB gateway.
 /// A public address is never dialled. The paired key still has to match.
 fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan, (String, u16))> {
     let peer = peers(dir).into_iter().find(|p| p.id == peer_id).ok_or("Not paired with that device.")?;
     let key = unhex(&peer.key).ok_or("bad key")?;
-    let fallback = if peer.port != 0 { peer.port } else { crate::app().tcp_port };
+    let fallback = peer_port(&peer);
     let mut last = "Couldn't reach it. Same Wi-Fi, the phone's hotspot, or a USB cable, with the app open.".to_string();
     let mut try_one = |host: &str, port: u16, wait: Duration| -> Option<(Chan, (String, u16))> {
         if port == 0 {
@@ -1837,10 +1879,8 @@ fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan
             }
         }
     };
-    if peer.port != 0 {
-        if let Some((c, host)) = try_one(&peer.host, peer.port, REMEMBERED_WAIT) {
-            return Ok((peer, c, host));
-        }
+    if let Some((c, host)) = try_one(&peer.host, fallback, REMEMBERED_WAIT) {
+        return Ok((peer, c, host));
     }
     if let Some((h, p)) = discover(&peer.id) {
         if let Some((c, host)) = try_one(&h, p, Duration::from_secs(3)) {
@@ -1865,14 +1905,19 @@ pub fn pair_at(dir: &Path, keys: &Keys, host: &str, code: &str, my_name: &str) -
 
 pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
     let (peer, mut c, host) = reach(dir, keys, peer_id, b"SYNC")?;
-    c.send(&with_intros(dir, with_app(crate::away::attach(dir, json!({"t": "hello", "v": crate::app().version, "f": crate::app().format, "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir), "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND, "compat": 1, "delta": 1, "media": 1})))), &[])?;
-    // The PC saves first, which can take a moment.
-    let (h, data) = match c.recv() {
-        Ok(r) => r,
-        Err(e) => return Err(not_known_yet(&peer).unwrap_or(e)),
-    };
+    let hello = with_intros(dir, with_app(crate::away::attach(dir, json!({
+        "t": "hello", "v": crate::app().version, "f": crate::app().format,
+        "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir),
+        "port": LISTEN_PORT.load(Ordering::Relaxed), "kind": MY_KIND, "compat": 1, "delta": 1, "media": 1
+    }))));
+    // An introduced peer that doesn't know us yet can close during either half of the exchange.
+    let (h, data) = c.send(&hello, &[]).and_then(|_| c.recv()).map_err(|e| not_known_yet(&peer).unwrap_or(e))?;
     let t = h.get("t").and_then(Value::as_str);
     if t == Some("version") || t == Some("data") {
+        if !matches_app(&h) {
+            let _ = c.send(&json!({"t": "cancel"}), &[]);
+            return Err(WRONG_APP.into());
+        }
         take_introductions(dir, &keys.id(), &peer.id, &peer.name, &h);
         crate::away::note_key(dir, &keys.id(), &peer.id, &h);
         let (version, format) = their_version(&h);
@@ -2080,24 +2125,14 @@ pub(crate) fn pull_setup(dir: &Path, keys: &Keys, peer_id: &str, mine: &str, pro
 
 /// This PC's address on the local network (the one used to reach other networks; no traffic is sent).
 pub fn lan_ip() -> Option<String> {
-    if let Some(s) = lan_ip_via_default_route() {
-        if let Ok(ip) = s.parse() {
-            if crate::lan::is_preferred_lan(ip) {
-                return Some(s);
-            }
-        }
-    }
-    crate::lan::best_lan_ipv4().map(|ip| ip.to_string())
+    crate::lan::best_lan_ipv4(&crate::lan::local_ipv4_addrs(), lan_ip_via_default_route()).map(|ip| ip.to_string())
 }
 
-fn lan_ip_via_default_route() -> Option<String> {
+fn lan_ip_via_default_route() -> Option<Ipv4Addr> {
     let s = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
     s.connect(("192.0.2.1", 9)).ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    if ip.is_unspecified() || ip.is_loopback() {
-        return None;
-    }
-    Some(ip.to_string())
+    let SocketAddr::V4(addr) = s.local_addr().ok()? else { return None };
+    Some(*addr.ip())
 }
 
 /// Whether an incoming peer address should be served. Only internet-routable addresses are refused;
@@ -2369,8 +2404,25 @@ mod tests {
     }
 
     #[test]
+    fn shared_device_keys_do_not_allow_cross_app_sync() {
+        let mut peer = Peer { port: 47323, ..Peer::default() };
+        assert_eq!(peer_port(&peer), crate::app().tcp_port);
+        peer.port = 49001;
+        assert_eq!(peer_port(&peer), 49001);
+        peer.app_id = "fuwa-plan".into();
+        assert_eq!(peer_port(&peer), crate::app().tcp_port);
+        assert!(matches_app(&json!({"t": "data"})));
+        assert!(!matches_app(&json!({"t": "data", "app": "fuwa-plan"})));
+    }
+
+    #[test]
     fn versions_are_noted_and_a_different_format_is_refused() {
         let (st, pc, _pcdir, phone, phone_keys, id) = paired("ver");
+        let (_, mut wrong_app, _) = reach(&phone.join("sync"), &phone_keys, &id, b"SYNC").unwrap();
+        wrong_app.send(&json!({"t": "hello", "app": "fuwa-plan", "compat": 1}), &[]).unwrap();
+        let (reply, body) = wrong_app.recv().unwrap();
+        assert_eq!(reply["msg"], WRONG_APP);
+        assert!(body.is_empty() && reply.get("peers").is_none());
         let (mut s, _) = open(&phone.join("sync"), &phone_keys, &id).unwrap();
         send_merged(&mut s, "{}").unwrap();
         finish(&phone.join("sync"), &phone.join("mine"), s, "{}", &[]).unwrap();
@@ -2636,6 +2688,26 @@ mod tests {
     }
 
     #[test]
+    fn discovery_accepts_a_reply_to_the_second_socket() {
+        let local = Ipv4Addr::LOCALHOST;
+        let responder = UdpSocket::bind((local, 0)).unwrap();
+        let port = responder.local_addr().unwrap().port();
+        responder.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let thread = std::thread::spawn(move || {
+            let mut buf = [0; 16];
+            let (n, from) = responder.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"FUWA?1");
+            for reply in ["FUWA!1 abc 47321 -", "FUWA!1 abc 0 pairing", "FUWA!1 abc 47321 pairing"] {
+                responder.send_to(reply.as_bytes(), from).unwrap();
+            }
+        });
+        let probes = vec![(Ipv4Addr::UNSPECIFIED, vec![]), (local, vec![local])];
+        let found = query_discovery(probes, port, |_, pairing| pairing);
+        thread.join().unwrap();
+        assert_eq!(found, Some((local.to_string(), 47321, "abc".into())));
+    }
+
+    #[test]
     fn links_round_trip_and_bad_ones_are_refused() {
         let t = parse_link(&link("pair?h=192.168.1.20&p=47321&k=00112233445566778899aabbccddeeff&c=123456&n=Desk%20PC")).unwrap();
         assert_eq!((t.host.as_str(), t.port, t.code.as_str(), t.name.as_str()), ("192.168.1.20", 47321, "123456", "Desk PC"));
@@ -2655,9 +2727,11 @@ mod tests {
         let (st, pc, pcdir, port, pc_keys) = start("ok", true);
         let offer = st.offer(&pc_keys).unwrap();
         assert!(offer.svg.contains("<svg"));
-        // The link names this PC's network address; the test talks over this machine's own.
-        let q = offer.link.split('&').map(|kv| if kv.contains("h=") { format!("{}://pair?h=127.0.0.1", crate::app().scheme) } else if kv.starts_with("p=") { format!("p={port}") } else { kv.to_string() });
-        let t = parse_link(&q.collect::<Vec<_>>().join("&")).unwrap();
+        // Use the exact endpoint a phone would scan, including the outgoing interface's address.
+        let t = parse_link(&offer.link).expect("the generated QR must contain a local address");
+        assert_eq!(t.port, port);
+        assert_eq!(t.host, offer.host);
+        UdpSocket::bind((t.host.as_str(), 0)).expect("the QR address must belong to this host");
         assert_eq!(t.name, "Test PC");
         let phone = tmp("ok-phone");
         let phone_keys = keys(&phone).unwrap();
@@ -2673,10 +2747,8 @@ mod tests {
         let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         mine::put(&phone.join("mine"), "img:u-a:open", "image/png", &big, None).unwrap();
         mine::put(&pcdir.join("mine"), "img:u-b:open", "image/webp", b"pc pic", None).unwrap();
-        let mut p = peers(&phone.join("sync"))[0].clone();
-        p.host = "127.0.0.1".into();
-        p.port = port;
-        remember(&phone.join("sync"), p.clone()).unwrap();
+        let p = peers(&phone.join("sync"))[0].clone();
+        assert_eq!(p.host, t.host);
         let (mut s, opened) = open(&phone.join("sync"), &phone_keys, &p.id).unwrap();
         assert_eq!(opened.data, "{\"pc\":1}");
         assert!(opened.base.is_none(), "nothing shared yet");
@@ -2795,6 +2867,15 @@ mod tests {
         assert_eq!(peer_display_name(&p), "Device 0011");
         let ok = Peer { id: "aabbccddeeff0011".into(), name: "Pixel 9a".into(), ..Default::default() };
         assert_eq!(peer_display_name(&ok), "Pixel 9a");
+    }
+
+    #[test]
+    fn pairing_again_replaces_a_previously_synced_address() {
+        let old = Peer { host: "10.0.0.2".into(), port: 47323, last: 100, ..Peer::default() };
+        let fresh = Peer { host: "10.0.0.3".into(), port: 47331, since: 101, ..Peer::default() };
+        for merged in [merge_peer(old.clone(), fresh.clone()), merge_peer(fresh, old)] {
+            assert_eq!((merged.host.as_str(), merged.port, merged.last), ("10.0.0.3", 47331, 100));
+        }
     }
 
     #[test]

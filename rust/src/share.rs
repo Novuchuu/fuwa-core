@@ -54,7 +54,18 @@ pub fn share_peers(app_dir: &Path, shared_root: &Path) -> Result<(), String> {
     theirs.retain(|p| !p2p::is_revoked(app_dir, &p.id) && !gone.iter().any(|g| g.id == p.id && g.at >= p.since));
     for p in theirs {
         if !mine.iter().any(|m| m.id == p.id) && !p2p::is_revoked(app_dir, &p.id) {
-            mine.push(p);
+            // Trust follows the device, but each app listens on its own port and syncs independently.
+            mine.push(Peer {
+                id: p.id,
+                name: p.name,
+                key: p.key,
+                host: p.host,
+                port: crate::app().tcp_port,
+                kind: p.kind,
+                since: p.since,
+                via: p.via,
+                ..Peer::default()
+            });
         }
     }
     for p in &mine {
@@ -191,10 +202,19 @@ mod tests {
         let second = adopt_keys(&note, &root).unwrap();
         assert_eq!(first.public, second.public);
         let friend = p2p::keys(&tmp("friend")).unwrap();
-        p2p::remember(&plan, Peer { id: friend.id(), name: "Phone".into(), key: p2p::hex(&friend.public), since: 1, ..Peer::default() }).unwrap();
+        p2p::remember(&plan, Peer {
+            id: friend.id(), name: "Phone".into(), key: p2p::hex(&friend.public), since: 1,
+            host: "192.168.1.5".into(), port: 47323, app_id: "fuwa-plan".into(),
+            last: 2, version: "1.2.3".into(), ..Peer::default()
+        }).unwrap();
         share_peers(&plan, &root).unwrap();
         share_peers(&note, &root).unwrap();
-        assert!(p2p::peers(&note).iter().any(|p| p.id == friend.id()));
+        let imported = p2p::peers(&note).into_iter().find(|p| p.id == friend.id()).unwrap();
+        assert_eq!(imported.host, "192.168.1.5");
+        assert_eq!(imported.port, crate::app().tcp_port);
+        assert_eq!(imported.last, 0);
+        assert!(imported.version.is_empty() && imported.app_id.is_empty());
+        assert_eq!(p2p::peers(&plan)[0].port, 47323);
     }
 
     #[test]

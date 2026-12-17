@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed reversed IPv4 addresses in pairing links and subnet discovery on Linux and Android. Discovery now
+  listens for replies on each sending socket. The pairing screen also shows the local address for manual entry.
+- Android 17 can request local network access when pairing or starting a sync. Apps that share a pairing
+  use their own sync ports and reject a different app's data.
+
 - Away folder: always publish this device's sealed file when the folder is on; collect/merge on every sync tick
   even with no LAN peers; shared Fuwa root with per-app subfolders (`focus/`, `plan/`, `note/`, `cards/`); legacy
   root blobs migrate into the subfolder when this app's key opens them; clearer Sync page copy; desktop folder

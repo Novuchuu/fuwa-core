@@ -38,6 +38,7 @@ fuwa-core/
 │   └── …
 ├── android/src/main/java/app/fuwa/core/
 │   ├── BackgroundSync.kt    # Wi‑Fi alarm; JNI-called static methods
+│   ├── LocalNetworkPermission.kt  # Android 17+ local network permission for foreground pairing and sync
 │   └── SystemBars.kt        # Edge-to-edge padding for WebView
 ├── tests/                   # Vitest (merge, sync, dates, …)
 ├── scripts/

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { requireLocalNetwork } from '../localNetwork';
   import {
     onDesktopApp,
     onPhone,
@@ -79,6 +80,7 @@
   async function now(id: string) {
     msg = '';
     try {
+      await requireLocalNetwork();
       if ((await s.syncWith(id)) === 'done') msg = 'Synced.';
     } catch (e) {
       msg = (e as Error).message;
@@ -128,6 +130,7 @@
 
   let code = $state('');
   let pairing = $state(false);
+  let pairError = $state('');
   let direct = $state('');
   let awayPath = $state('');
   let awayOn = $state(false);
@@ -172,20 +175,8 @@
     msg = '';
     const host = direct.trim();
     if (!host) return;
-    if (code.length === 6) {
-      pairing = true;
-      try {
-        const p = await syncPairAt(host, code);
-        code = '';
-        await s.refreshPeers();
-        await now(p.id);
-      } catch (e) {
-        msg = (e as Error).message;
-      } finally {
-        pairing = false;
-      }
-      return;
-    }
+    if (code.length === 6) return pairCode();
+    pairError = '';
     const result = await syncRememberDirect(host);
     msg = result === 'ok' ? 'Saved. The next sync will try this address.' : 'This app has not added hotspot or USB addresses yet.';
   }
@@ -269,15 +260,19 @@
     if (awayOn) await syncAwaySnapshots(n);
   }
   async function pairCode() {
+    if (pairing) return;
     msg = '';
+    pairError = '';
     pairing = true;
     try {
-      const p = await syncPair({ code });
+      const host = direct.trim();
+      const p = host ? await syncPairAt(host, code) : await syncPair({ code });
+      direct = '';
       code = '';
       await s.refreshPeers();
       await now(p.id);
     } catch (e) {
-      msg = (e as Error).message;
+      pairError = (e as Error).message;
     } finally {
       pairing = false;
     }
@@ -298,6 +293,7 @@
       <p class="sub">Or type this in {appName} there:</p>
       <p class="digits" aria-label="Code {offer.code.split('').join(' ')}">{#each offer.code.split('') as d, i (i)}<span>{d}</span>{/each}</p>
       {#if left > 0}
+        {#if offer.host}<p class="sub">Local address <b>{offer.host}</b></p>{/if}
         <p class="sub">Works once, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</p>
       {:else}
         <p class="sub">This code ran out. <button class="lnk" type="button" onclick={startPairing}>Make a new one</button></p>
@@ -479,11 +475,15 @@
         </form>
       {/if}
     </div>
-    <h3>HOTSPOT OR USB</h3>
-    <p class="sub note">Use the phone's hotspot, or a USB cable. Type the address, such as 192.168.43.1. A public address is refused. With a 6-digit code this pairs. Without one, the next sync tries the address.</p>
+    {#if pairError}<p class="sub msg" role="alert">{pairError}</p>{/if}
+    <h3>DIRECT ADDRESS</h3>
+    {#if !pc}
+      <p class="sub note">If Wi-Fi discovery fails, keep the six digits above and enter the local address shown with the code.</p>
+    {/if}
+    <p class="sub note">For a paired device on Wi-Fi, a hotspot or USB, enter its local address without a code to save it for the next sync.</p>
     <form class="card padded" onsubmit={(e) => { e.preventDefault(); useDirect(); }}>
-      <input class="addr" type="text" inputmode="decimal" autocomplete="off" placeholder="192.168.43.1" aria-label="Address on the hotspot or USB cable" bind:value={direct} />
-      <button class="btn dark" type="submit" disabled={!direct.trim() || pairing}>Use this address</button>
+      <input class="addr" type="text" inputmode="decimal" autocomplete="off" placeholder="192.168.43.1" aria-label="Local address" bind:value={direct} />
+      <button class="btn dark" type="submit" disabled={!direct.trim() || pairing || (code.length > 0 && code.length < 6)}>{code.length === 6 ? 'Pair at this address' : 'Save address'}</button>
     </form>
     {#if what}<p class="sub note">{what}</p>{/if}
   {/if}

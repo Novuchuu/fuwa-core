@@ -47,6 +47,9 @@ pub fn is_virtual_iface(name: &str) -> bool {
 
 /// Higher is better. Pure function for tests.
 pub fn score_ipv4(ip: Ipv4Addr, ifname: &str) -> i32 {
+    if !ip.is_private() && !ip.is_link_local() {
+        return -500;
+    }
     let mut score = 0;
     if is_virtual_iface(ifname) {
         score -= 200;
@@ -63,9 +66,6 @@ pub fn score_ipv4(ip: Ipv4Addr, ifname: &str) -> i32 {
     }
     if ip.is_link_local() {
         score -= 60;
-    }
-    if ip.is_loopback() || ip.is_unspecified() {
-        score -= 500;
     }
     let n = ifname.to_ascii_lowercase();
     if n.starts_with("eth")
@@ -103,6 +103,12 @@ pub fn discovery_broadcasts(addrs: &[(Ipv4Addr, Option<Ipv4Addr>)]) -> Vec<Ipv4A
     out
 }
 
+#[cfg(unix)]
+fn interface_ipv4(addr: libc::in_addr) -> Ipv4Addr {
+    // s_addr already holds network-order octets in memory, including on little-endian hosts.
+    Ipv4Addr::from(addr.s_addr.to_ne_bytes())
+}
+
 /// Local addresses suitable for pairing links and discovery, best first.
 #[cfg(unix)]
 pub fn local_ipv4_addrs() -> Vec<LocalV4> {
@@ -130,7 +136,7 @@ pub fn local_ipv4_addrs() -> Vec<LocalV4> {
             continue;
         }
         let sin = unsafe { &*(addr as *const libc::sockaddr_in) };
-        let ip = Ipv4Addr::from(sin.sin_addr.s_addr.to_be_bytes());
+        let ip = interface_ipv4(sin.sin_addr);
         if ip.is_unspecified() || ip.is_loopback() {
             continue;
         }
@@ -143,7 +149,7 @@ pub fn local_ipv4_addrs() -> Vec<LocalV4> {
             None
         } else if unsafe { (*ifa.ifa_netmask).sa_family as i32 } == libc::AF_INET {
             let nm = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in) };
-            Some(Ipv4Addr::from(nm.sin_addr.s_addr.to_be_bytes()))
+            Some(interface_ipv4(nm.sin_addr))
         } else {
             None
         };
@@ -162,11 +168,16 @@ pub fn local_ipv4_addrs() -> Vec<LocalV4> {
     Vec::new()
 }
 
-/// The best address to put in a pairing QR link.
-pub fn best_lan_ipv4() -> Option<Ipv4Addr> {
-    let mut list = local_ipv4_addrs();
-    list.retain(|a| a.score > 0);
-    list.into_iter().map(|a| a.ip).next()
+/// Prefer the default route when it uses a real LAN interface.
+pub fn best_lan_ipv4(addrs: &[LocalV4], route: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    // Interface enumeration isn't available everywhere. Never advertise a public route.
+    if addrs.is_empty() {
+        return route.filter(|ip| ip.is_private() || ip.is_link_local());
+    }
+    addrs.iter()
+        .filter(|a| a.score > 0)
+        .max_by_key(|a| (Some(a.ip) == route, a.score))
+        .map(|a| a.ip)
 }
 
 pub fn lan_ipv4_list_for_discovery() -> Vec<(Ipv4Addr, Option<Ipv4Addr>)> {
@@ -177,17 +188,36 @@ pub fn lan_ipv4_list_for_discovery() -> Vec<(Ipv4Addr, Option<Ipv4Addr>)> {
         .collect()
 }
 
-/// Whether this IPv4 is a sensible LAN choice (not a virtual bridge/tunnel address).
-pub fn is_preferred_lan(ip: Ipv4Addr) -> bool {
-    local_ipv4_addrs()
-        .into_iter()
-        .find(|a| a.ip == ip)
-        .is_some_and(|a| a.score > 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn interface_address_and_mask_keep_their_network_octets() {
+        let addr = |bytes| interface_ipv4(libc::in_addr { s_addr: u32::from_ne_bytes(bytes) });
+        let ip = addr([192, 168, 42, 17]);
+        let mask = addr([255, 255, 252, 0]);
+        assert_eq!(ip, Ipv4Addr::new(192, 168, 42, 17));
+        assert_eq!(broadcast_v4(ip, mask), Ipv4Addr::new(192, 168, 43, 255));
+    }
+
+    #[test]
+    fn pairing_uses_a_private_route_and_skips_virtual_interfaces() {
+        let interface = |ip, name: &str| LocalV4 {
+            ip, ifname: name.into(), netmask: None, score: score_ipv4(ip, name),
+        };
+        let wifi = Ipv4Addr::new(10, 0, 0, 12);
+        let ethernet = Ipv4Addr::new(192, 168, 1, 20);
+        let vpn = Ipv4Addr::new(10, 8, 0, 1);
+        let public = Ipv4Addr::new(203, 0, 113, 5);
+        let addrs = [interface(ethernet, "eth0"), interface(wifi, "wlan0"), interface(vpn, "tun0"), interface(public, "eth1")];
+        assert_eq!(best_lan_ipv4(&addrs, Some(wifi)), Some(wifi));
+        assert_eq!(best_lan_ipv4(&addrs, Some(vpn)), Some(ethernet));
+        assert_eq!(best_lan_ipv4(&addrs[2..], Some(public)), None);
+        assert_eq!(best_lan_ipv4(&[], Some(public)), None);
+        assert_eq!(best_lan_ipv4(&[], Some(wifi)), Some(wifi));
+    }
 
     #[test]
     fn virtual_names_and_scoring() {

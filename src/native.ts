@@ -6,6 +6,7 @@
  * `fuwa-core` crate (rust/ in this repo): load_state/save_state, save_backup, sync_*.
  */
 import { invoke } from '@tauri-apps/api/core';
+import { requireLocalNetwork } from './localNetwork';
 import type { McpLogEntry, McpPatch, McpStatus } from './mcp';
 import type { SyncNote } from './syncCheck';
 import { cancel, isPermissionGranted, requestPermission, Schedule, sendNotification } from '@tauri-apps/plugin-notification';
@@ -252,6 +253,7 @@ export interface SyncPeer {
 }
 /** What a device shows while pairing: the QR code picture (SVG), the 6 digits and how long they work. */
 export interface PairOffer {
+  host: string;
   svg: string;
   code: string;
   seconds: number;
@@ -362,6 +364,7 @@ export async function syncRememberDirect(host: string): Promise<'ok' | 'missing'
 
 /** Pair at an address the person typed, with the 6-digit code. */
 export async function syncPairAt(host: string, code: string): Promise<SyncPeer> {
+  await requireLocalNetwork();
   const name = deviceName();
   try {
     return await invoke<SyncPeer>('sync_pair_at', { host, code, name });
@@ -494,6 +497,7 @@ export async function syncAwaySnapshots(keep: number): Promise<'ok' | 'missing'>
 
 /** Start pairing (show a code). Throws a message fit to show. */
 export async function syncOffer(): Promise<PairOffer> {
+  await requireLocalNetwork();
   try {
     return await invoke<PairOffer>('sync_offer');
   } catch (e) {
@@ -532,6 +536,7 @@ export async function syncReadLink(link: string): Promise<{ name: string; kind?:
 
 /** Pair from a scanned link, or from the 6 digits. Waits for the other device to say yes. */
 export async function syncPair(how: { link: string } | { code: string }): Promise<SyncPeer> {
+  await requireLocalNetwork();
   const name = deviceName();
   try {
     return 'link' in how ? await invoke<SyncPeer>('sync_pair_link', { link: how.link, name }) : await invoke<SyncPeer>('sync_pair_code', { code: how.code, name });
