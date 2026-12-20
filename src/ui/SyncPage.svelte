@@ -11,6 +11,8 @@
     syncPair,
     syncPairAt,
     syncRememberDirect,
+    syncTailnetAddress,
+    syncSetTailnetAddress,
     syncAway,
     syncAwaySet,
     pickAwayFolder,
@@ -81,9 +83,50 @@
     msg = '';
     try {
       await requireLocalNetwork();
-      if ((await s.syncWith(id)) === 'done') msg = 'Synced.';
+      if ((await s.syncWith(id, true)) === 'done') msg = 'Synced.';
     } catch (e) {
       msg = (e as Error).message;
+    }
+  }
+  let tailnetPicked = $state('');
+  const tailnetId = $derived(sync.peers.find((p) => p.id === tailnetPicked)?.id ?? sync.peers[0]?.id ?? '');
+  let tailnetAvailable = $state(false);
+  let tailnetLoaded = $state('');
+  let tailnetInput = $state('');
+  let tailnetSaved = $state<string | null>(null);
+  let tailnetMsg = $state('');
+  let tailnetBusy = $state(false);
+
+  $effect(() => {
+    const id = tailnetId;
+    let active = true;
+    tailnetLoaded = '';
+    tailnetMsg = '';
+    if (id) void syncTailnetAddress(id).then((setting) => {
+      if (!active) return;
+      tailnetAvailable = setting !== null;
+      tailnetSaved = setting?.address ?? null;
+      tailnetInput = tailnetSaved ?? '';
+      tailnetLoaded = id;
+    });
+    return () => { active = false; };
+  });
+
+  async function saveTailnet(address: string | null) {
+    const id = tailnetId;
+    if (!id || id !== tailnetLoaded) return;
+    tailnetBusy = true;
+    tailnetMsg = '';
+    try {
+      await syncSetTailnetAddress(id, address);
+      if (id !== tailnetId) return;
+      tailnetSaved = address;
+      tailnetInput = address ?? '';
+      tailnetMsg = address ? 'Saved on this device.' : 'Tailscale sync turned off for this device.';
+    } catch (e) {
+      tailnetMsg = (e as Error).message;
+    } finally {
+      tailnetBusy = false;
     }
   }
   async function forget(id: string) {
@@ -379,6 +422,34 @@
     {/if}
     {#if msg}<p class="sub msg" aria-live="polite">{msg}</p>{/if}
 
+    {#if tailnetAvailable && tailnetId}
+      <details class="card padded tailnet">
+        <summary>Tailscale sync (optional)</summary>
+        <p class="sub">Pair on Wi-Fi first. On both devices, connect Tailscale and save the other device’s IPv4 address here. The other device must be awake and available. Wi-Fi is still tried first; only Sync now tries Tailscale.</p>
+        <label class="sub">Paired device
+          <select class="addr" value={tailnetId} onchange={(e) => (tailnetPicked = e.currentTarget.value)} disabled={tailnetBusy}>
+            {#each sync.peers as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+        </label>
+        <form onsubmit={(e) => { e.preventDefault(); void saveTailnet(tailnetInput.trim()); }}>
+          <label class="sub">Other device’s Tailscale IPv4
+            <input class="addr" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+              placeholder="100.80.20.4" bind:value={tailnetInput} disabled={tailnetLoaded !== tailnetId || tailnetBusy} />
+          </label>
+          <div class="row">
+            <button class="btn sm dark" type="submit" disabled={!tailnetInput.trim() || tailnetLoaded !== tailnetId || tailnetBusy}>Save address</button>
+            {#if tailnetSaved && tailnetLoaded === tailnetId}
+              <button class="btn sm" type="button" disabled={tailnetBusy} onclick={() => saveTailnet(null)}>Turn off</button>
+              {#if pc}
+                <button class="btn sm" type="button" disabled={!!sync.busy || tailnetBusy} onclick={() => now(tailnetId)}>Sync now</button>
+              {/if}
+            {/if}
+          </div>
+        </form>
+        {#if tailnetMsg}<p class="sub" role="status">{tailnetMsg}</p>{/if}
+      </details>
+    {/if}
+
     <h3>ON THIS DEVICE</h3>
     <div class="card list">
       {#each [...sync.history].slice(-8).reverse() as n (`${n.at}-${n.kind}-${n.detail}`)}
@@ -518,6 +589,8 @@
   .toggle input { width: 22px; height: 22px; accent-color: var(--ink, #3b3744); }
   .code { flex: 1; min-width: 0; height: 44px; border: 0; border-radius: 14px; background: var(--bg, #f4f0eb); padding: 0 14px; font: inherit; font-size: 18px; letter-spacing: 4px; color: var(--ink, #3b3744); }
   .addr { width: 100%; box-sizing: border-box; height: 44px; border: 0; border-radius: 14px; background: var(--bg, #f4f0eb); padding: 0 14px; font: inherit; font-size: 15px; color: var(--ink, #3b3744); }
+  .tailnet summary { cursor: pointer; font-weight: 750; }
+  .tailnet label, .tailnet form { display: grid; gap: 5px; }
   .toggle.bare { padding: 0; }
   .pair { padding: 16px; display: grid; justify-items: center; gap: 10px; text-align: center; }
   .qr { width: 220px; max-width: 70vw; background: #fff; border-radius: 14px; padding: 10px; }

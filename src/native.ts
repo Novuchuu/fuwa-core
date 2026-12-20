@@ -362,6 +362,24 @@ export async function syncRememberDirect(host: string): Promise<'ok' | 'missing'
   }
 }
 
+/** Older app shells don't have this command yet; null means supported but disabled. */
+export async function syncTailnetAddress(id: string): Promise<{ address: string | null } | null> {
+  if (!canSync()) return null;
+  try {
+    return { address: await invoke<string | null>('sync_tailnet_address', { id }) };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncSetTailnetAddress(id: string, address: string | null): Promise<void> {
+  try {
+    await invoke('sync_set_tailnet_address', { id, address });
+  } catch (e) {
+    throw msg(e, "Couldn't save the Tailscale address.");
+  }
+}
+
 /** Pair at an address the person typed, with the 6-digit code. */
 export async function syncPairAt(host: string, code: string): Promise<SyncPeer> {
   await requireLocalNetwork();
@@ -546,9 +564,9 @@ export async function syncPair(how: { link: string } | { code: string }): Promis
 }
 
 /** Start a sync. Returns the other device's data and, when both still have it, what they last agreed on. */
-export async function syncOpen(id: string): Promise<{ data: string; base: string | null; delta?: boolean; compat?: boolean }> {
+export async function syncOpen(id: string, allowTailnet = false): Promise<{ data: string; base: string | null; delta?: boolean; compat?: boolean }> {
   try {
-    return await invoke<{ data: string; base: string | null; delta?: boolean; compat?: boolean }>('sync_open', { id });
+    return await invoke<{ data: string; base: string | null; delta?: boolean; compat?: boolean }>('sync_open', allowTailnet ? { id, allowTailnet } : { id });
   } catch (e) {
     throw msg(e, "Couldn't sync.");
   }

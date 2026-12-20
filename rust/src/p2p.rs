@@ -278,11 +278,115 @@ pub fn remember(dir: &Path, p: Peer) -> Res<()> {
     save_peers(dir, &list)
 }
 
+const TAILNET_FILE: &str = "tailnet.json";
+static TAILNET_WRITE: Mutex<()> = Mutex::new(());
+
+#[derive(Serialize, Deserialize)]
+struct TailnetPeer {
+    address: Ipv4Addr,
+    key: String,
+    since: u64,
+}
+
+// Tailscale's IPv4 peer pool, except its reserved service ranges:
+// https://tailscale.com/docs/reference/reserved-ip-addresses
+fn is_tailnet_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, d] = ip.octets();
+    a == 100 && (64..=127).contains(&b)
+        && !(b == 100 && matches!(c, 0 | 100))
+        && !(b == 115 && matches!(c, 92 | 93))
+        && (b, c, d) != (101, 102, 103)
+}
+
+fn is_tailnet_ip(ip: std::net::IpAddr) -> bool {
+    matches!(ip, std::net::IpAddr::V4(ip) if is_tailnet_ipv4(ip))
+}
+
+type TailnetPeers = std::collections::BTreeMap<String, TailnetPeer>;
+
+fn read_tailnet(dir: &Path) -> Res<TailnetPeers> {
+    crate::state::read_small(dir, TAILNET_FILE)?
+        .map(|s| serde_json::from_str(&s).map_err(err))
+        .transpose()
+        .map(|x| x.unwrap_or_default())
+}
+
+fn eligible_tailnet_addr(entries: &TailnetPeers, peer: &Peer) -> Option<Ipv4Addr> {
+    let saved = entries.get(&peer.id)?;
+    (saved.key == peer.key && saved.since == peer.since && is_tailnet_ipv4(saved.address))
+        .then_some(saved.address)
+}
+
+fn tailnet_peer_at(dir: &Path, ip: std::net::IpAddr) -> Option<String> {
+    let std::net::IpAddr::V4(ip) = ip else { return None; };
+    if !is_tailnet_ipv4(ip) {
+        return None;
+    }
+    let entries = read_tailnet(dir).ok()?;
+    let mut matches = peers(dir).into_iter().filter(|p| {
+        eligible_tailnet_addr(&entries, p) == Some(ip) && !is_revoked(dir, &p.id)
+    });
+    let only = matches.next()?;
+    matches.next().is_none().then_some(only.id)
+}
+
+/// This setting is local to this app; it never travels with introductions or data.
+pub fn tailnet_address(dir: &Path, id: &str) -> Option<String> {
+    let peer = peers(dir).into_iter().find(|p| p.id == id && !is_revoked(dir, id))?;
+    let addr = eligible_tailnet_addr(&read_tailnet(dir).ok()?, &peer)?;
+    Some(addr.to_string())
+}
+
+/// Set or remove the exact address of a device that's already paired.
+pub fn set_tailnet_address(dir: &Path, id: &str, address: Option<&str>) -> Res<()> {
+    let _guard = TAILNET_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut entries = read_tailnet(dir)?;
+    let list = peers(dir);
+    entries.retain(|id, e| list.iter().any(|p| {
+        p.id == *id && p.key == e.key && p.since == e.since && !is_revoked(dir, id)
+    }));
+    if let Some(address) = address {
+        let peer = list.iter().find(|p| p.id == id && !is_revoked(dir, id))
+            .ok_or("Pair this device on Wi-Fi first.")?;
+        let ip = address.trim().parse::<Ipv4Addr>().ok().filter(|ip| is_tailnet_ipv4(*ip))
+            .ok_or("Enter the other device’s Tailscale IPv4 address, without a port.")?;
+        if entries.iter().any(|(other, e)| other != id && e.address == ip) {
+            return Err("This Tailscale address is already saved for another device.".into());
+        }
+        entries.insert(id.into(), TailnetPeer { address: ip, key: peer.key.clone(), since: peer.since });
+    } else {
+        entries.remove(id);
+    }
+    std::fs::create_dir_all(dir).map_err(err)?;
+    let temp = dir.join(format!("{TAILNET_FILE}.{}.tmp", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&temp).map_err(err)?;
+    let result = (|| {
+        serde_json::to_writer(&mut file, &entries).map_err(err)?;
+        file.sync_all().map_err(err)?;
+        drop(file);
+        std::fs::rename(&temp, dir.join(TAILNET_FILE)).map_err(err)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 /// Unpair: drop the device here, and leave a "gone" note that the other devices pick up at their next sync.
 pub fn forget(dir: &Path, id: &str) -> Res<()> {
     let mut list = peers(dir);
     list.retain(|x| x.id != id);
     save_peers(dir, &list)?;
+    if dir.join(TAILNET_FILE).exists() {
+        let _ = set_tailnet_address(dir, id, None);
+    }
     let _ = std::fs::remove_file(base_path(dir, id));
     if safe_id(id) {
         let mut g = gone(dir);
@@ -1358,13 +1462,29 @@ pub fn answer_discovery(state: Arc<HostState>, id: String, port: u16) -> Res<()>
     Ok(())
 }
 
+fn incoming_peer(dir: &Path, source: std::net::IpAddr, local: std::net::IpAddr) -> Res<Option<String>> {
+    if accepts_peer_ip(source) {
+        return Ok(None);
+    }
+    if !is_tailnet_ip(local) {
+        return Err("That connection isn't on this network.".into());
+    }
+    tailnet_peer_at(dir, source).map(Some).ok_or_else(|| "That Tailscale address isn't enabled.".into())
+}
+
+fn accepts_transport_mode(tailnet: bool, mode: &[u8]) -> bool {
+    !tailnet || mode == b"SYNC"
+}
+
 fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()> {
     s.set_read_timeout(Some(IO_TIMEOUT)).map_err(err)?;
-    let peer_ip = match s.peer_addr() {
-        Ok(a) if accepts_peer_ip(a.ip()) => a.ip().to_string(),
-        _ => return Err("That connection isn't on this network.".into()),
-    };
+    let ip = s.peer_addr().map_err(err)?.ip();
+    let peer_ip = ip.to_string();
+    let remote_peer = incoming_peer(&st.dir, ip, s.local_addr().map_err(err)?.ip())?;
     let mode = read_frame(&mut s, 16)?;
+    if !accepts_transport_mode(remote_peer.is_some(), &mode) {
+        return Err("Pairing and updates require the local network.".into());
+    }
     match mode.as_slice() {
         b"PAIR" => {
             let Some(code) = st.current_code() else {
@@ -1404,7 +1524,11 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
             let mut c = handshake(s, keys, None, false)?;
             let id = device_id(&c.remote);
             let known = peers(&st.dir).into_iter().find(|p| p.id == id && unhex(&p.key).as_deref() == Some(&c.remote[..]));
-            if known.is_none() || is_revoked(&st.dir, &id) {
+            if known.is_none() || is_revoked(&st.dir, &id)
+                || remote_peer.as_ref().is_some_and(|remote| {
+                    remote != &id || tailnet_peer_at(&st.dir, ip).as_ref() != Some(remote)
+                })
+            {
                 let _ = c.send(&json!({"t": "error", "msg": "That device doesn't know this one any more. Pair again."}), &[]);
                 return Err("unknown device".into());
             }
@@ -1417,7 +1541,7 @@ fn serve(st: &HostState, ui: &dyn Host, keys: &Keys, mut s: TcpStream) -> Res<()
             let result = host_sync(st, ui, &mut c, &id, &keys.id(), &known.map(|p| p.name).unwrap_or_default());
             ui.done(&id, result.is_ok(), result.as_ref().map_or(0, |r| r.0));
             if let Ok((_, port)) = result {
-                touch(&st.dir, &id, Some((peer_ip, port)));
+                touch(&st.dir, &id, remote_peer.is_none().then_some((peer_ip, port)));
             }
             result.map(|_| ())
         }
@@ -1853,8 +1977,11 @@ fn peer_port(peer: &Peer) -> u16 {
 /// Reach a paired device and prove it's the same one.
 /// The last address, then discovery, then an address the person typed, then a hotspot or USB gateway.
 /// A public address is never dialled. The paired key still has to match.
-fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan, (String, u16))> {
+fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8], allow_tailnet: bool) -> Res<(Peer, Chan, (String, u16))> {
     let peer = peers(dir).into_iter().find(|p| p.id == peer_id).ok_or("Not paired with that device.")?;
+    if is_revoked(dir, peer_id) {
+        return Err("Not paired with that device.".into());
+    }
     let key = unhex(&peer.key).ok_or("bad key")?;
     let fallback = peer_port(&peer);
     let mut last = "Couldn't reach it. Same Wi-Fi, the phone's hotspot, or a USB cable, with the app open.".to_string();
@@ -1892,6 +2019,35 @@ fn reach(dir: &Path, keys: &Keys, peer_id: &str, mode: &[u8]) -> Res<(Peer, Chan
             return Ok((peer, c, host));
         }
     }
+    // This is available only to an explicit Sync now, and only for this peer.
+    if allow_tailnet && mode == b"SYNC" {
+        if let Some(host) = tailnet_address(dir, peer_id) {
+            let port = crate::app().tcp_port;
+            let ip = host.parse::<Ipv4Addr>().map_err(err)?;
+            let addr = SocketAddr::from((ip, port));
+            // UDP connect selects a source address but sends no packets.
+            let route = UdpSocket::bind(("0.0.0.0", 0)).and_then(|s| {
+                s.connect(addr)?;
+                s.local_addr()
+            });
+            if route.is_ok_and(|local| local.ip() != addr.ip() && is_tailnet_ip(local.ip())) {
+                if let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+                    if s.local_addr().is_ok_and(|local| local.ip() != addr.ip() && is_tailnet_ip(local.ip())) {
+                        write_frame(&mut s, mode)?;
+                        let c = handshake(s, keys, None, true)?;
+                        if c.remote != key {
+                            return Err("That isn't the device you paired with.".into());
+                        }
+                        if tailnet_address(dir, peer_id).as_deref() != Some(host.as_str()) {
+                            return Err("Tailscale sync isn't enabled for that device.".into());
+                        }
+                        return Ok((peer, c, (host, port)));
+                    }
+                }
+            }
+            return Err("Couldn't reach the Tailscale address. Check both devices are connected and the other app is available.".into());
+        }
+    }
     Err(last)
 }
 
@@ -1904,7 +2060,16 @@ pub fn pair_at(dir: &Path, keys: &Keys, host: &str, code: &str, my_name: &str) -
 }
 
 pub fn open(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
-    let (peer, mut c, host) = reach(dir, keys, peer_id, b"SYNC")?;
+    open_using(dir, keys, peer_id, false)
+}
+
+/// Same data sync as [open], with an explicit per-peer Tailscale fallback.
+pub fn open_with_tailnet(dir: &Path, keys: &Keys, peer_id: &str) -> Res<(Session, Opened)> {
+    open_using(dir, keys, peer_id, true)
+}
+
+fn open_using(dir: &Path, keys: &Keys, peer_id: &str, allow_tailnet: bool) -> Res<(Session, Opened)> {
+    let (peer, mut c, host) = reach(dir, keys, peer_id, b"SYNC", allow_tailnet)?;
     let hello = with_intros(dir, with_app(crate::away::attach(dir, json!({
         "t": "hello", "v": crate::app().version, "f": crate::app().format,
         "setup": crate::release::has_setup(dir), "now": now_ms(), "best": best_known(dir),
@@ -2002,7 +2167,7 @@ pub fn finish(dir: &Path, media: &Path, mut s: Session, merged: &str, wanted: &[
     let sent = send_files(&mut s.c, media, &send, s.resume, &their_parts)?;
     let parent = media.parent().unwrap_or(media).to_path_buf();
     let got = recv_files(&mut s.c, media, &fetch, s.resume, || crate::state::free_space(&parent))?;
-    touch(dir, &s.peer.id, Some(s.host.clone()));
+    touch(dir, &s.peer.id, s.host.0.parse().ok().filter(|ip| is_local(*ip)).map(|_| s.host.clone()));
     Ok(sent + got)
 }
 
@@ -2013,7 +2178,7 @@ pub fn cancel(mut s: Session) {
 /// "Update from the PC": fetch the phone app the paired PC offers into `out`, telling `progress(got, total)`
 /// along the way. Returns the version it is. The file is only in place once it arrived whole.
 pub fn get_update(dir: &Path, keys: &Keys, peer_id: &str, out: &Path, progress: impl Fn(u64, u64)) -> Res<String> {
-    let (_, mut c, _) = reach(dir, keys, peer_id, b"UPDT")?;
+    let (_, mut c, _) = reach(dir, keys, peer_id, b"UPDT", false)?;
     let (h, _) = c.expect("update")?;
     let (version, _) = their_version(&h);
     let total = h.get("size").and_then(Value::as_u64).unwrap_or(0);
@@ -2066,7 +2231,7 @@ pub fn get_setup(dir: &Path, keys: &Keys, peer_id: &str, progress: impl Fn(u64, 
 }
 
 pub(crate) fn pull_setup(dir: &Path, keys: &Keys, peer_id: &str, mine: &str, progress: impl Fn(u64, u64)) -> Res<PathBuf> {
-    let (_, mut c, _) = reach(dir, keys, peer_id, b"PCUP")?;
+    let (_, mut c, _) = reach(dir, keys, peer_id, b"PCUP", false)?;
     c.send(&json!({"t": "want", "mine": mine}), &[])?;
     let (h, _) = c.expect("setup")?;
     let version = h.get("v").and_then(Value::as_str).unwrap_or("").to_string();
@@ -2208,6 +2373,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn tailnet_device_addresses_never_become_lan_addresses() {
+        for s in ["100.64.1.7", "100.99.100.100", "100.115.94.1", "100.127.1.8"] {
+            let ip = s.parse().unwrap();
+            assert!(is_tailnet_ip(ip));
+            assert!(!is_local(ip));
+            assert!(crate::near::accept_host(s).is_err());
+        }
+        for s in ["99.100.20.30", "100.63.255.255", "100.128.0.0", "100.100.0.2",
+            "100.100.100.100", "100.115.92.1", "100.115.93.1", "100.101.102.103",
+            "10.0.0.1", "127.0.0.1", "8.8.8.8", "fd7a:115c:a1e0::53"] {
+            assert!(!is_tailnet_ip(s.parse().unwrap()), "{s}");
+        }
+    }
+
+    #[test]
+    fn tailnet_requires_opt_in_bound_to_one_pairing() {
+        let dir = tmp("tailnet-pairing");
+        let key = "01".repeat(32);
+        let other_key = "02".repeat(32);
+        let id = id_for_key(&key).unwrap();
+        let other = id_for_key(&other_key).unwrap();
+        let ip = "100.66.23.4".parse().unwrap();
+        assert!(set_tailnet_address(&dir, &id, Some("100.66.23.4")).is_err());
+        remember(&dir, Peer { id: id.clone(), key: key.clone(), since: 11, ..Default::default() }).unwrap();
+        remember(&dir, Peer { id: other.clone(), key: other_key, since: 11, ..Default::default() }).unwrap();
+        assert_eq!(tailnet_peer_at(&dir, ip), None);
+        let local_tailnet = "100.66.23.5".parse().unwrap();
+        assert!(incoming_peer(&dir, ip, local_tailnet).is_err());
+        assert!(set_tailnet_address(&dir, &id, Some("100.66.23.4:47321")).is_err());
+        set_tailnet_address(&dir, &id, Some("100.66.23.4")).unwrap();
+        assert!(set_tailnet_address(&dir, &other, Some("100.66.23.4")).is_err());
+        assert_eq!(tailnet_peer_at(&dir, ip), Some(id.clone()));
+        assert_eq!(incoming_peer(&dir, ip, local_tailnet).unwrap(), Some(id.clone()));
+        assert!(incoming_peer(&dir, ip, "192.168.1.2".parse().unwrap()).is_err());
+        assert!(incoming_peer(&dir, "8.8.8.8".parse().unwrap(), local_tailnet).is_err());
+        assert_eq!(incoming_peer(&dir, "192.168.1.1".parse().unwrap(), "192.168.1.2".parse().unwrap()).unwrap(), None);
+        assert!(accepts_transport_mode(true, b"SYNC"));
+        for mode in [b"PAIR", b"UPDT", b"PCUP"] {
+            assert!(!accepts_transport_mode(true, mode));
+            assert!(accepts_transport_mode(false, mode));
+        }
+        assert_eq!(tailnet_address(&dir, &id).as_deref(), Some("100.66.23.4"));
+        assert_eq!(tailnet_address(&dir, &other), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join(TAILNET_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        set_tailnet_address(&dir, &id, None).unwrap();
+        assert_eq!(tailnet_peer_at(&dir, ip), None);
+        set_tailnet_address(&dir, &id, Some("100.66.23.4")).unwrap();
+        remember(&dir, Peer { id: id.clone(), key: key.clone(), since: 12, ..Default::default() }).unwrap();
+        assert_eq!(tailnet_peer_at(&dir, ip), None);
+        set_tailnet_address(&dir, &id, Some("100.66.23.4")).unwrap();
+        revoke(&dir, &id).unwrap();
+        assert_eq!(tailnet_peer_at(&dir, ip), None);
+        assert_eq!(tailnet_address(&dir, &id), None);
+        assert!(set_tailnet_address(&dir, &id, Some("100.66.23.4")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     struct Pc {
@@ -2418,7 +2645,7 @@ mod tests {
     #[test]
     fn versions_are_noted_and_a_different_format_is_refused() {
         let (st, pc, _pcdir, phone, phone_keys, id) = paired("ver");
-        let (_, mut wrong_app, _) = reach(&phone.join("sync"), &phone_keys, &id, b"SYNC").unwrap();
+        let (_, mut wrong_app, _) = reach(&phone.join("sync"), &phone_keys, &id, b"SYNC", false).unwrap();
         wrong_app.send(&json!({"t": "hello", "app": "fuwa-plan", "compat": 1}), &[]).unwrap();
         let (reply, body) = wrong_app.recv().unwrap();
         assert_eq!(reply["msg"], WRONG_APP);
@@ -2434,7 +2661,7 @@ mod tests {
         assert_eq!((on_pc.version.as_str(), on_pc.format), (crate::app().version, crate::app().format));
 
         // A phone with a newer data format: the PC sends nothing and says what it has.
-        let (_, mut c, _) = reach(&phone.join("sync"), &phone_keys, &id, b"SYNC").unwrap();
+        let (_, mut c, _) = reach(&phone.join("sync"), &phone_keys, &id, b"SYNC", false).unwrap();
         c.send(&json!({"t": "hello", "v": "9.0.0", "f": crate::app().format + 1}), &[]).unwrap();
         let (h, body) = c.recv().unwrap();
         assert_eq!(h.get("t").and_then(Value::as_str), Some("version"));

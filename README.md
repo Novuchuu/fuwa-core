@@ -67,6 +67,25 @@ For Linux and Android, open the same app on both devices. On Linux, choose **Set
 If the phone cannot discover it, enter the six digits and the displayed local address under **Direct address**.
 QR and direct pairing need the app's TCP port. Automatic discovery also needs its UDP port on the trusted LAN.
 
+## Optional Tailscale sync
+
+Pair normally on Wi-Fi first. Connect both devices to Tailscale, then enter
+each other's Tailscale IPv4 under **Settings → Sync → Tailscale sync** in the
+same Fuwa app on both devices. This opts in only that paired device, in that
+app. Keep the receiver awake and listening. **Sync now** tries the local network
+first, then the saved address. Pairing, discovery, updates, and automatic sync
+stay local. **Turn off** removes this app's address; forgetting the pair removes
+its consent too. The app still checks the saved pairing identity. Allow only
+the required TCP sync port between your devices in your tailnet policy and host
+firewall; don't forward it on a router. An address can be in the Tailscale
+range without being on Tailscale, so the address check does not replace those
+network rules or the app's pairing authentication.
+
+App shells expose `sync_tailnet_address(id)` and
+`sync_set_tailnet_address(id, address)`. The latter accepts null to remove the
+setting. Their existing `sync_open` can opt into the fallback only when the
+call includes `allowTailnet: true`; all other callers keep the LAN-only path.
+
 ## Background sync on Windows
 
 `fuwa_core::syncd::run` does one quiet pass and exits. No window, no notification, no server. It talks only to devices this computer has already paired, and only on this network (a public address is refused before any connection). If none of them can be reached and the encrypted folder is on, it merges that folder instead. While background sync is off it returns without reading the app's files and without opening a socket. Each try is appended to `sync/history.json` in the app's data folder. The Sync page shows those notes when the app exposes `sync_history`.

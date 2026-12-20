@@ -347,7 +347,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
   }
 
   /** Sync with one paired device. Throws a message fit to show. */
-  async function syncWith(id: string): Promise<'done' | 'skip'> {
+  async function syncWith(id: string, allowTailnet = false): Promise<'done' | 'skip'> {
     if (sync.busy) return 'skip';
     sync.busy = id;
     try {
@@ -355,7 +355,7 @@ export function createSync<D>(a: SyncAdapter<D>) {
       if (!(await a.saveNow())) throw new Error("This device couldn't save, so it didn't sync.");
       let got: { data: string; base: string | null; delta?: boolean; compat?: boolean };
       try {
-        got = await syncOpen(id);
+        got = await syncOpen(id, allowTailnet);
       } catch (e) {
         /* Different data formats: nothing was exchanged. The Sync page shows who should update. */
         if ((e as Error).message.startsWith('VERSION ')) {

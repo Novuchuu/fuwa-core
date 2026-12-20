@@ -144,7 +144,7 @@ Release builds and signing happen on Novu’s PC using **fuwa-dev** `make-releas
 | --- | --- |
 | `scripts/background-sync-jni.mjs` | `setEnabled`, `due`, `clearDue` remain `@JvmStatic` so JNI `GetStaticMethodID` does not crash Android at launch. |
 | `release.rs` tests | GitHub download URLs restricted to `Novuchuu/<app>` release assets; checksum + minisign required before keeping installers. |
-| `p2p.rs` | Public IPs refused; sync only with saved pairing keys. |
+| `p2p.rs` | Public IPs refused; sync only with saved pairing keys. Tailscale IPv4 is a separate, per-app, per-peer opt-in for manual data sync only. |
 | `sync.svelte.ts` / docs | Pass **snapshots** into merge, not live `$state`, to avoid races during sync. |
 
 **Gotchas**
