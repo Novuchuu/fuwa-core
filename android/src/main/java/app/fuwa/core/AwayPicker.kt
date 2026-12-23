@@ -7,8 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 
 /** System folder picker for away-folder sync. Create once in MainActivity and register [js] on the WebView. */
-class AwayPicker(activity: AppCompatActivity) {
-  private var pending: String? = null
+class AwayPicker(private val activity: AppCompatActivity) {
+  @Volatile private var pending: String? = null
   private val launcher: ActivityResultLauncher<Intent> =
     activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       val uri = result.data?.data ?: return@registerForActivityResult
@@ -29,16 +29,19 @@ class AwayPicker(activity: AppCompatActivity) {
     object {
       @JavascriptInterface
       fun startPick() {
-        val intent =
-          Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(
-              Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-            )
-          }
-        launcher.launch(intent)
+        activity.runOnUiThread {
+          if (activity.isFinishing) return@runOnUiThread
+          val intent =
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+              addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                  Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                  Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                  Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+              )
+            }
+          launcher.launch(intent)
+        }
       }
 
       @JavascriptInterface
