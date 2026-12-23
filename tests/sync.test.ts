@@ -1,10 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 
 /* The Rust side, stood in for: the other device has one item, and answers a moment after it gets the result. */
-const wire = vi.hoisted(() => ({ sent: '', handlers: {} as Record<string, (p: unknown) => unknown>, replies: [] as [string, string][], during: () => {} }));
+const wire = vi.hoisted(() => ({
+  sent: '',
+  handlers: {} as Record<string, (p: unknown) => unknown>,
+  replies: [] as [string, string][],
+  during: () => {},
+  desktop: false,
+  awayOn: false,
+  awayPublish: vi.fn(async () => {})
+}));
 vi.mock('../src/native', () => ({
   canSync: () => true,
-  onDesktopApp: () => false,
+  onDesktopApp: () => wire.desktop,
   syncPeers: async () => [],
   syncMe: async () => ({ version: '1.0.0', format: 1 }),
   syncOpen: async () => ({ data: JSON.stringify({ items: [{ id: 'b', title: 'From the PC', mod: 5 }] }), base: null }),
@@ -24,9 +32,9 @@ vi.mock('../src/native', () => ({
   syncGetUpdate: async () => '',
   installUpdate: () => 'ok',
   pcTrayStatus: () => {},
-  syncAway: async () => ({ on: false, path: '' }),
+  syncAway: async () => ({ on: wire.awayOn, path: wire.awayOn ? '/away' : '' }),
   syncAwayCollect: async () => [],
-  syncAwayPublish: async () => {}
+  syncAwayPublish: async () => wire.awayPublish()
 }));
 
 import { createSync } from '../src/sync.svelte';
@@ -47,6 +55,48 @@ function app() {
   });
   return { s, get: () => data, set: (d: D) => (data = d) };
 }
+
+describe('away folder while the app is open', () => {
+  it('on desktop, startAutoSync publishes after a save without LAN auto-sync', async () => {
+    wire.desktop = true;
+    wire.awayOn = true;
+    wire.awayPublish.mockClear();
+    let change: () => void = () => {};
+    let data: D = { items: [{ id: 'a', title: 'Lab 4', mod: 1 }] };
+    const s = createSync<D>({
+      appName: 'Test desktop away',
+      synced: () => structuredClone(data),
+      clean: (t) => JSON.parse(t),
+      merge: (b, m, t) => merge3(b, m, t, { lists: ['items'] }),
+      apply: (d) => (data = structuredClone(d)),
+      saveNow: async () => true,
+      onChange: (f) => {
+        change = f;
+        return () => {
+          change = () => {};
+        };
+      }
+    });
+    vi.useFakeTimers();
+    const stop = s.startAutoSync();
+    try {
+      await vi.advanceTimersByTimeAsync(1500);
+      wire.awayPublish.mockClear();
+      data = { items: [{ id: 'a', title: 'Lab 4', mod: 2 }] };
+      change();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(wire.awayPublish).toHaveBeenCalledTimes(1);
+      wire.awayPublish.mockClear();
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(wire.awayPublish).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      vi.useRealTimers();
+      wire.desktop = false;
+      wire.awayOn = false;
+    }
+  });
+});
 
 describe('a change made while a sync is under way', () => {
   it('is kept on the device that started the sync', async () => {
