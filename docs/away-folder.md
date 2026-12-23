@@ -7,7 +7,7 @@ The feature is **off by default**. Fuwa does not upload data, call cloud APIs, o
 ## How it works
 
 1. Turn on **Away folder** in Sync settings and pick a folder.
-2. After LAN sync fails (or on a background pass), the app merges other devices’ blobs from that folder, then writes its own sealed copy.
+2. While the folder is on, the app writes this device’s sealed copy after each save (debounced), after a LAN sync, on each quiet auto-sync tick, and once right after you pick the folder. It also merges other devices’ blobs whenever it checks the folder, even when no paired peer is reachable.
 3. Paired devices learn the away key over the existing Noise sync channel (same as today).
 4. A device that was **never paired** can **import** the key using a passphrase-protected export (QR or text) from a device that already has the folder on.
 
@@ -28,7 +28,7 @@ The feature is **off by default**. Fuwa does not upload data, call cloud APIs, o
 
 - Ciphertext only in the folder.
 - No Fuwa telemetry, accounts, or Google APIs.
-- Export codes wrap the key with **your passphrase** (Blake2b-stretched + ChaCha20-Poly1305); wrong passphrase fails open.
+- Export codes wrap the key with **your passphrase** (Argon2id + ChaCha20-Poly1305; older codes still import); wrong passphrase fails closed.
 
 ## Optional snapshots
 

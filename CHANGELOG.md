@@ -12,6 +12,7 @@
   root blobs migrate into the subfolder when this app's key opens them; clearer Sync page copy; desktop folder
   picker via `@tauri-apps/plugin-dialog`; path validation for writability.
 - `away::publish_mine`, `away::foreign_locked_count`, and `sync_away_foreign` for wrong-key hints on the Sync page.
+- Away key export codes use Argon2id for new exports; passphrase codes from the Blake2b era still import.
 
 ## 0.12.1 (15 December 2026)
 
