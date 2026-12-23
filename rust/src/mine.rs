@@ -123,15 +123,14 @@ pub fn put(dir: &Path, key: &str, kind: &str, bytes: &[u8], room: Option<u64>) -
         f.sync_all().map_err(|e| e.to_string())?;
     }
     let target = dir.join(format!("{stem}.{}", ext_for(kind)));
-    /* A different type than before (a PNG replacing a WebP): the old file goes, so only one is ever read. */
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     for old in files_of(dir, key) {
         if old != target {
             let _ = std::fs::remove_file(old);
         }
-    }
-    if let Err(e) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
     }
     Ok(())
 }

@@ -20,16 +20,27 @@ static WRITING: Mutex<()> = Mutex::new(());
 
 /// The saved data, or None on a first start (nothing saved yet). Falls back to the previous copy if the
 /// current one is missing or empty, which only happens if a save was cut short.
-pub fn read(dir: &Path) -> Result<Option<String>, String> {
-    for name in [NOW, PREV] {
-        match std::fs::read_to_string(dir.join(name)) {
-            Ok(text) if !text.trim().is_empty() && text.len() <= MAX_BYTES => return Ok(Some(text)),
-            Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.to_string()),
-        }
+fn read_file(dir: &Path, name: &str) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(dir.join(name)) {
+        Ok(text) if !text.trim().is_empty() && text.len() <= MAX_BYTES => Ok(Some(text)),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
-    Ok(None)
+}
+
+pub fn read(dir: &Path) -> Result<Option<String>, String> {
+    if let Some(text) = read_file(dir, NOW)? {
+        return Ok(Some(text));
+    }
+    let prev = read_file(dir, PREV)?;
+    let tmp = read_file(dir, TMP)?;
+    let tmp = tmp.filter(|t| serde_json::from_str::<serde_json::Value>(t).is_ok());
+    match (tmp, prev) {
+        (Some(t), _) => Ok(Some(t)),
+        (None, Some(p)) => Ok(Some(p)),
+        (None, None) => Ok(None),
+    }
 }
 
 pub fn write(dir: &Path, data: &str) -> Result<(), String> {
@@ -50,7 +61,14 @@ pub fn write(dir: &Path, data: &str) -> Result<(), String> {
     if now.exists() {
         std::fs::rename(&now, dir.join(PREV)).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&tmp, &now).map_err(|e| e.to_string())
+    if let Err(e) = std::fs::rename(&tmp, &now) {
+        let prev = dir.join(PREV);
+        if !now.exists() && prev.exists() {
+            let _ = std::fs::rename(&prev, &now);
+        }
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 /// A small file of its own next to the saved data (the notes being written: draft.json). Written the same
@@ -144,6 +162,17 @@ mod tests {
         std::fs::remove_file(dir.join(NOW)).unwrap();
         std::fs::write(dir.join(TMP), "{\"a\":").unwrap();
         assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":1}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_complete_tmp_is_used_when_the_current_copy_is_missing() {
+        let dir = temp("tmp-ok");
+        write(&dir, "{\"a\":1}").unwrap();
+        write(&dir, "{\"a\":2}").unwrap();
+        std::fs::remove_file(dir.join(NOW)).unwrap();
+        std::fs::write(dir.join(TMP), "{\"a\":2}").unwrap();
+        assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":2}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
