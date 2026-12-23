@@ -37,6 +37,11 @@ class LocalNetworkPermission(caller: ActivityResultCaller) {
   }
 
   private fun notifyPage() {
-    web?.evaluateJavascript("window.dispatchEvent(new Event('fuwa-local-network-result'))", null)
+    web?.post {
+      try {
+        web?.evaluateJavascript("window.dispatchEvent(new Event('fuwa-local-network-result'))", null)
+      } catch (_: IllegalStateException) {
+      }
+    }
   }
 }
