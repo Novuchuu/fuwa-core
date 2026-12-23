@@ -19,7 +19,218 @@ const TMP: &str = "state.json.tmp";
 static WRITING: Mutex<()> = Mutex::new(());
 
 fn usable_json(text: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(text).is_ok()
+    if serde_json::from_str::<serde_json::Value>(text).is_ok() {
+        return true;
+    }
+    json_like_js(text)
+}
+
+fn json_like_js(text: &str) -> bool {
+    let mut p = JsonWalk::new(text.trim());
+    if !p.value() {
+        return false;
+    }
+    p.ws();
+    p.i >= p.s.len()
+}
+
+struct JsonWalk<'a> {
+    s: &'a str,
+    i: usize,
+}
+
+impl<'a> JsonWalk<'a> {
+    fn new(s: &'a str) -> Self {
+        Self { s, i: 0 }
+    }
+
+    fn ws(&mut self) {
+        while let Some(c) = self.s[self.i..].chars().next() {
+            if c.is_ascii_whitespace() {
+                self.i += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn eat(&mut self, lit: &str) -> bool {
+        self.ws();
+        if self.s[self.i..].starts_with(lit) {
+            self.i += lit.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn value(&mut self) -> bool {
+        self.ws();
+        match self.s[self.i..].chars().next() {
+            Some('{') => self.object(),
+            Some('[') => self.array(),
+            Some('"') => self.string(),
+            Some('t') => self.eat("true"),
+            Some('f') => self.eat("false"),
+            Some('n') => self.eat("null"),
+            Some('-') | Some('0'..='9') => self.number(),
+            _ => false,
+        }
+    }
+
+    fn object(&mut self) -> bool {
+        if !self.eat("{") {
+            return false;
+        }
+        self.ws();
+        if self.eat("}") {
+            return true;
+        }
+        loop {
+            if !self.string() {
+                return false;
+            }
+            if !self.eat(":") {
+                return false;
+            }
+            if !self.value() {
+                return false;
+            }
+            self.ws();
+            if self.eat("}") {
+                return true;
+            }
+            if !self.eat(",") {
+                return false;
+            }
+        }
+    }
+
+    fn array(&mut self) -> bool {
+        if !self.eat("[") {
+            return false;
+        }
+        self.ws();
+        if self.eat("]") {
+            return true;
+        }
+        loop {
+            if !self.value() {
+                return false;
+            }
+            self.ws();
+            if self.eat("]") {
+                return true;
+            }
+            if !self.eat(",") {
+                return false;
+            }
+        }
+    }
+
+    fn string(&mut self) -> bool {
+        self.ws();
+        if !self.eat("\"") {
+            return false;
+        }
+        while self.i < self.s.len() {
+            let c = match self.s[self.i..].chars().next() {
+                Some(c) => c,
+                None => return false,
+            };
+            if c == '"' {
+                self.i += 1;
+                return true;
+            }
+            if c == '\\' {
+                self.i += 1;
+                if self.i >= self.s.len() {
+                    return false;
+                }
+                let e = self.s[self.i..].chars().next().unwrap();
+                self.i += e.len_utf8();
+                if e == 'u' {
+                    for _ in 0..4 {
+                        let h = match self.s[self.i..].chars().next() {
+                            Some(c) if c.is_ascii_hexdigit() => c,
+                            _ => return false,
+                        };
+                        self.i += h.len_utf8();
+                    }
+                }
+                continue;
+            }
+            if c.is_control() {
+                return false;
+            }
+            self.i += c.len_utf8();
+        }
+        false
+    }
+
+    fn number(&mut self) -> bool {
+        self.ws();
+        if self.eat("-") {
+            // optional minus
+        }
+        let c = match self.s[self.i..].chars().next() {
+            Some(c) => c,
+            None => return false,
+        };
+        if c == '0' {
+            self.i += 1;
+        } else if c.is_ascii_digit() {
+            self.i += c.len_utf8();
+            while self
+                .s
+                .get(self.i..)
+                .and_then(|t| t.chars().next())
+                .is_some_and(|d| d.is_ascii_digit())
+            {
+                self.i += 1;
+            }
+        } else {
+            return false;
+        }
+        if self.eat(".") {
+            if !self
+                .s
+                .get(self.i..)
+                .and_then(|t| t.chars().next())
+                .is_some_and(|d| d.is_ascii_digit())
+            {
+                return false;
+            }
+            while self
+                .s
+                .get(self.i..)
+                .and_then(|t| t.chars().next())
+                .is_some_and(|d| d.is_ascii_digit())
+            {
+                self.i += 1;
+            }
+        }
+        if self.eat("e") || self.eat("E") {
+            let _ = self.eat("+") || self.eat("-");
+            if !self
+                .s
+                .get(self.i..)
+                .and_then(|t| t.chars().next())
+                .is_some_and(|d| d.is_ascii_digit())
+            {
+                return false;
+            }
+            while self
+                .s
+                .get(self.i..)
+                .and_then(|t| t.chars().next())
+                .is_some_and(|d| d.is_ascii_digit())
+            {
+                self.i += 1;
+            }
+        }
+        true
+    }
 }
 
 fn nonempty(dir: &Path, name: &str) -> bool {
@@ -27,19 +238,19 @@ fn nonempty(dir: &Path, name: &str) -> bool {
 }
 
 fn read_raw(dir: &Path, name: &str) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(dir.join(name)) {
-        Ok(text) if text.len() <= MAX_BYTES => Ok(Some(text)),
-        Ok(_) => Ok(None),
+    match std::fs::read(dir.join(name)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
+        Ok(bytes) if bytes.len() > MAX_BYTES => Ok(None),
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Ok(Some(text)),
+            Err(_) => Ok(None),
+        },
     }
 }
 
 fn read_tmp_soft(dir: &Path) -> Option<String> {
-    match std::fs::read_to_string(dir.join(TMP)) {
-        Ok(text) if text.len() <= MAX_BYTES => Some(text),
-        _ => None,
-    }
+    read_raw(dir, TMP).ok().flatten()
 }
 
 /// The saved data, or None on a first start (nothing saved yet). Falls back to the previous copy if the
@@ -241,6 +452,25 @@ mod tests {
         write(&dir, "{\"a\":3}").unwrap();
         assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":3}"));
         assert_eq!(std::fs::read_to_string(dir.join(PREV)).unwrap(), "{\"a\":1}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lone_surrogate_escape_json_is_kept_as_the_current_copy() {
+        let dir = temp("surrogate");
+        let body = r#"{"x":"\uD800"}"#;
+        write(&dir, body).unwrap();
+        assert_eq!(read(&dir).unwrap().as_deref(), Some(body));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_utf8_on_the_current_copy_falls_back_to_prev() {
+        let dir = temp("utf8-now");
+        write(&dir, "{\"a\":1}").unwrap();
+        write(&dir, "{\"a\":2}").unwrap();
+        std::fs::write(dir.join(NOW), [0xff, 0xfe, b'{']).unwrap();
+        assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":1}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
