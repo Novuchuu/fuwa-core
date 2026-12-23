@@ -142,7 +142,9 @@ pub fn inbox_list(app: &str) -> Result<Vec<InboxFile>, String> {
     names.sort();
     let mut out = Vec::new();
     for name in names {
-        let body = std::fs::read_to_string(dir.join(&name)).map_err(|e| e.to_string())?;
+        let Ok(body) = std::fs::read_to_string(dir.join(&name)) else {
+            continue;
+        };
         if body.len() > MAX_CMD_BYTES {
             continue;
         }
@@ -351,6 +353,21 @@ mod tests {
         assert_eq!(list[0].body, json);
         inbox_delete("note", "1-c-1.json").unwrap();
         assert!(inbox_list("note").unwrap().is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn inbox_list_skips_unreadable_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = isolated_data_home();
+        let json = r#"{"v":1,"id":"c-1","ts":1,"from":"fuwa-hub","app":"note","op":"add","entity":"line","eid":"l-1","fields":{"text":"hi"}}"#;
+        write_command("note", "1-c-1.json", json).unwrap();
+        write_command("note", "2-c-2.json", json).unwrap();
+        let bad = inbox_dir("note").unwrap().join("2-c-2.json");
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let list = inbox_list("note").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "1-c-1.json");
     }
 
     #[test]
