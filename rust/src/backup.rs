@@ -28,7 +28,16 @@ pub fn write(dir: &Path, day: &str, data: &str) -> Result<(), String> {
         return Err("backup is empty or too large".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(format!("{}{day}.json", prefix())), data).map_err(|e| e.to_string())?;
+    let name = format!("{}{day}.json", prefix());
+    let path = dir.join(&name);
+    let tmp = dir.join(format!("{name}.tmp"));
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     prune(dir);
     Ok(())
 }
