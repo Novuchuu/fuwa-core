@@ -441,13 +441,28 @@ export function createSync<D>(a: SyncAdapter<D>) {
     await awayFolderTick();
   }
 
-  /** Phone, while the app is open: sync every few minutes, and about 20 seconds after a change. */
+  /** Debounced publish and a quiet folder pass while the app is open (phone and desktop). */
+  function startAwayFolderMaintenance(): () => void {
+    const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+    const stopAwaySave = a.onChange(() => scheduleAwayPublish());
+    const everyAway = setInterval(() => visible() && void awayFolderTick(), 3 * 60_000);
+    const soonAway = setTimeout(() => void awayFolderTick(), 1500);
+    return () => {
+      clearInterval(everyAway);
+      clearTimeout(soonAway);
+      stopAwaySave();
+      if (awayPublishTimer) clearTimeout(awayPublishTimer);
+    };
+  }
+
+  /** Phone, while the app is open: sync every few minutes, and about 20 seconds after a change. Desktop only keeps the away folder current. */
   function startAutoSync(): () => void {
-    if (!canSync() || onDesktopApp()) return () => {};
+    if (!canSync()) return () => {};
+    const stopAway = startAwayFolderMaintenance();
+    if (onDesktopApp()) return stopAway;
     const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
     const every = setInterval(() => visible() && autoSyncNow(), 3 * 60_000);
     let soon: ReturnType<typeof setTimeout> | null = null;
-    const stopAwaySave = a.onChange(() => scheduleAwayPublish());
     const stopHook = a.onChange(() => {
       if (!sync.auto || !sync.peers.length) return;
       if (soon) clearTimeout(soon);
@@ -461,11 +476,10 @@ export function createSync<D>(a: SyncAdapter<D>) {
     });
     setTimeout(() => void autoSyncNow(), 1500);
     return () => {
+      stopAway();
       clearInterval(every);
       if (soon) clearTimeout(soon);
       stopHook();
-      stopAwaySave();
-      if (awayPublishTimer) clearTimeout(awayPublishTimer);
     };
   }
 
