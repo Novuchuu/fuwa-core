@@ -140,7 +140,13 @@ pub fn get(dir: &Path, key: &str) -> Result<Vec<u8>, String> {
     if !valid_key(key) {
         return Err("not a media key".into());
     }
-    let path = files_of(dir, key).into_iter().next().ok_or("not found")?;
+    let paths = files_of(dir, key);
+    let path = paths
+        .into_iter()
+        .filter_map(|p| std::fs::metadata(&p).ok().and_then(|m| m.modified().ok().map(|t| (t, p))))
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, p)| p)
+        .ok_or("not found")?;
     std::fs::read(path).map_err(|e| e.to_string())
 }
 
@@ -258,6 +264,25 @@ mod tests {
         let all = list(&dir).unwrap();
         assert_eq!(all, vec![Entry { key: "img:u-a:open".into(), kind: "image/png".into(), size: 5 }]);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_reads_the_newest_extension_when_two_remain() {
+        use std::time::Duration;
+        let dir = temp("twoext");
+        let stem = hex("img:u-a:open");
+        put(&dir, "img:u-a:open", "image/webp", b"old", None).unwrap();
+        put(&dir, "img:u-a:open", "image/png", b"newer", None).unwrap();
+        let png_path = dir.join(format!("{stem}.png"));
+        let webp_path = dir.join(format!("{stem}.webp"));
+        let png_time = std::fs::metadata(&png_path).unwrap().modified().unwrap();
+        std::fs::write(&webp_path, b"old").unwrap();
+        std::fs::File::open(&webp_path)
+            .unwrap()
+            .set_modified(png_time - Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(get(&dir, "img:u-a:open").unwrap(), b"newer");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

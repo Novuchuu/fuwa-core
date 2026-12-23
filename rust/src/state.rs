@@ -18,28 +18,63 @@ const TMP: &str = "state.json.tmp";
 /// One save at a time, so two quick saves can't trip over each other's temporary file.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// The saved data, or None on a first start (nothing saved yet). Falls back to the previous copy if the
-/// current one is missing or empty, which only happens if a save was cut short.
-fn read_file(dir: &Path, name: &str) -> Result<Option<String>, String> {
+fn usable_json(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok()
+}
+
+fn nonempty(dir: &Path, name: &str) -> bool {
+    std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() > 0)
+}
+
+fn read_raw(dir: &Path, name: &str) -> Result<Option<String>, String> {
     match std::fs::read_to_string(dir.join(name)) {
-        Ok(text) if !text.trim().is_empty() && text.len() <= MAX_BYTES => Ok(Some(text)),
+        Ok(text) if text.len() <= MAX_BYTES => Ok(Some(text)),
         Ok(_) => Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 
-pub fn read(dir: &Path) -> Result<Option<String>, String> {
-    if let Some(text) = read_file(dir, NOW)? {
-        return Ok(Some(text));
+fn read_tmp_soft(dir: &Path) -> Option<String> {
+    match std::fs::read_to_string(dir.join(TMP)) {
+        Ok(text) if text.len() <= MAX_BYTES => Some(text),
+        _ => None,
     }
-    let prev = read_file(dir, PREV)?;
-    let tmp = read_file(dir, TMP)?;
-    let tmp = tmp.filter(|t| serde_json::from_str::<serde_json::Value>(t).is_ok());
-    match (tmp, prev) {
-        (Some(t), _) => Ok(Some(t)),
-        (None, Some(p)) => Ok(Some(p)),
-        (None, None) => Ok(None),
+}
+
+/// The saved data, or None on a first start (nothing saved yet). Falls back to the previous copy if the
+/// current one is missing, empty, or not valid JSON (for example a save cut short mid-write).
+pub fn read(dir: &Path) -> Result<Option<String>, String> {
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+
+    if let Some(text) = read_raw(dir, NOW)? {
+        if !text.trim().is_empty() && usable_json(&text) {
+            return Ok(Some(text));
+        }
+    }
+
+    if let Some(text) = read_tmp_soft(dir) {
+        if !text.trim().is_empty() && usable_json(&text) {
+            return Ok(Some(text));
+        }
+    }
+
+    if let Some(text) = read_raw(dir, PREV)? {
+        if !text.trim().is_empty() && usable_json(&text) {
+            return Ok(Some(text));
+        }
+    }
+
+    if nonempty(dir, NOW) || nonempty(dir, PREV) || nonempty(dir, TMP) {
+        return Err("saved data could not be read".into());
+    }
+    Ok(None)
+}
+
+fn now_is_good(dir: &Path) -> bool {
+    match read_raw(dir, NOW) {
+        Ok(Some(text)) => !text.trim().is_empty() && usable_json(&text),
+        _ => false,
     }
 }
 
@@ -54,16 +89,17 @@ pub fn write(dir: &Path, data: &str) -> Result<(), String> {
         use std::io::Write;
         let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
         f.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
-        /* Make sure it is really on the disk before the old copy is moved aside. */
         f.sync_all().map_err(|e| e.to_string())?;
     }
     let now = dir.join(NOW);
-    if now.exists() {
-        std::fs::rename(&now, dir.join(PREV)).map_err(|e| e.to_string())?;
+    let prev = dir.join(PREV);
+    let mut moved_now_aside = false;
+    if now_is_good(dir) {
+        std::fs::rename(&now, &prev).map_err(|e| e.to_string())?;
+        moved_now_aside = true;
     }
     if let Err(e) = std::fs::rename(&tmp, &now) {
-        let prev = dir.join(PREV);
-        if !now.exists() && prev.exists() {
+        if moved_now_aside && !now.exists() && prev.exists() {
             let _ = std::fs::rename(&prev, &now);
         }
         return Err(e.to_string());
@@ -158,7 +194,6 @@ mod tests {
         let dir = temp("cut");
         write(&dir, "{\"a\":1}").unwrap();
         write(&dir, "{\"a\":2}").unwrap();
-        /* As if the app stopped after moving the current copy aside, before the new one was in place. */
         std::fs::remove_file(dir.join(NOW)).unwrap();
         std::fs::write(dir.join(TMP), "{\"a\":").unwrap();
         assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":1}"));
@@ -173,6 +208,49 @@ mod tests {
         std::fs::remove_file(dir.join(NOW)).unwrap();
         std::fs::write(dir.join(TMP), "{\"a\":2}").unwrap();
         assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":2}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_current_json_falls_back_to_the_previous_copy() {
+        let dir = temp("bad-json");
+        write(&dir, "{\"a\":1}").unwrap();
+        write(&dir, "{\"a\":2}").unwrap();
+        std::fs::write(dir.join(NOW), "{\"a\":").unwrap();
+        assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":1}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bad_tmp_is_ignored_when_the_current_copy_is_missing() {
+        let dir = temp("bad-tmp");
+        write(&dir, "{\"a\":1}").unwrap();
+        write(&dir, "{\"a\":2}").unwrap();
+        std::fs::remove_file(dir.join(NOW)).unwrap();
+        std::fs::write(dir.join(TMP), [0xff, 0xfe]).unwrap();
+        assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":1}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_with_a_corrupt_current_does_not_replace_prev() {
+        let dir = temp("keep-prev");
+        write(&dir, "{\"a\":1}").unwrap();
+        write(&dir, "{\"a\":2}").unwrap();
+        std::fs::write(dir.join(NOW), "not json").unwrap();
+        write(&dir, "{\"a\":3}").unwrap();
+        assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":3}"));
+        assert_eq!(std::fs::read_to_string(dir.join(PREV)).unwrap(), "{\"a\":1}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_copies_return_an_error_not_a_fresh_start() {
+        let dir = temp("all-bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(NOW), "{\"x\":").unwrap();
+        std::fs::write(dir.join(PREV), "also bad").unwrap();
+        assert!(read(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -194,4 +272,5 @@ mod tests {
         assert_eq!(read(&dir).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
 }
