@@ -18,12 +18,18 @@ const TMP: &str = "state.json.tmp";
 /// One save at a time, so two quick saves can't trip over each other's temporary file.
 static WRITING: Mutex<()> = Mutex::new(());
 
+fn usable_json(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok()
+}
+
 /// The saved data, or None on a first start (nothing saved yet). Falls back to the previous copy if the
-/// current one is missing or empty, which only happens if a save was cut short.
+/// current one is missing, empty, or not valid JSON (for example a save cut short mid-write).
 pub fn read(dir: &Path) -> Result<Option<String>, String> {
     for name in [NOW, PREV] {
         match std::fs::read_to_string(dir.join(name)) {
-            Ok(text) if !text.trim().is_empty() && text.len() <= MAX_BYTES => return Ok(Some(text)),
+            Ok(text) if !text.trim().is_empty() && text.len() <= MAX_BYTES && usable_json(&text) => {
+                return Ok(Some(text))
+            }
             Ok(_) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.to_string()),
@@ -143,6 +149,16 @@ mod tests {
         /* As if the app stopped after moving the current copy aside, before the new one was in place. */
         std::fs::remove_file(dir.join(NOW)).unwrap();
         std::fs::write(dir.join(TMP), "{\"a\":").unwrap();
+        assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":1}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_current_json_falls_back_to_the_previous_copy() {
+        let dir = temp("bad-json");
+        write(&dir, "{\"a\":1}").unwrap();
+        write(&dir, "{\"a\":2}").unwrap();
+        std::fs::write(dir.join(NOW), "{\"a\":").unwrap();
         assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":1}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
