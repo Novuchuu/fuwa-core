@@ -25,6 +25,8 @@ fn usable_json(text: &str) -> bool {
     json_like_js(text)
 }
 
+const JSON_PARSE_DEPTH_MAX: u32 = 512;
+
 fn json_like_js(text: &str) -> bool {
     let mut p = JsonWalk::new(text.trim());
     if !p.value() {
@@ -37,11 +39,12 @@ fn json_like_js(text: &str) -> bool {
 struct JsonWalk<'a> {
     s: &'a str,
     i: usize,
+    depth: u32,
 }
 
 impl<'a> JsonWalk<'a> {
     fn new(s: &'a str) -> Self {
-        Self { s, i: 0 }
+        Self { s, i: 0, depth: 0 }
     }
 
     fn ws(&mut self) {
@@ -54,10 +57,18 @@ impl<'a> JsonWalk<'a> {
         }
     }
 
-    fn eat(&mut self, lit: &str) -> bool {
-        self.ws();
-        if self.s[self.i..].starts_with(lit) {
-            self.i += lit.len();
+    fn lit(&mut self, token: &str) -> bool {
+        if self.s[self.i..].starts_with(token) {
+            self.i += token.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn bump(&mut self, c: char) -> bool {
+        if self.s[self.i..].starts_with(c) {
+            self.i += c.len_utf8();
             true
         } else {
             false
@@ -70,67 +81,83 @@ impl<'a> JsonWalk<'a> {
             Some('{') => self.object(),
             Some('[') => self.array(),
             Some('"') => self.string(),
-            Some('t') => self.eat("true"),
-            Some('f') => self.eat("false"),
-            Some('n') => self.eat("null"),
+            Some('t') => self.lit("true"),
+            Some('f') => self.lit("false"),
+            Some('n') => self.lit("null"),
             Some('-') | Some('0'..='9') => self.number(),
             _ => false,
         }
     }
 
-    fn object(&mut self) -> bool {
-        if !self.eat("{") {
+    fn nested<F: FnOnce(&mut Self) -> bool>(&mut self, f: F) -> bool {
+        if self.depth >= JSON_PARSE_DEPTH_MAX {
             return false;
         }
-        self.ws();
-        if self.eat("}") {
-            return true;
-        }
-        loop {
-            if !self.string() {
+        self.depth += 1;
+        let ok = f(self);
+        self.depth -= 1;
+        ok
+    }
+
+    fn object(&mut self) -> bool {
+        self.nested(|p| {
+            if !p.bump('{') {
                 return false;
             }
-            if !self.eat(":") {
-                return false;
-            }
-            if !self.value() {
-                return false;
-            }
-            self.ws();
-            if self.eat("}") {
+            p.ws();
+            if p.bump('}') {
                 return true;
             }
-            if !self.eat(",") {
-                return false;
+            loop {
+                if !p.string() {
+                    return false;
+                }
+                p.ws();
+                if !p.bump(':') {
+                    return false;
+                }
+                if !p.value() {
+                    return false;
+                }
+                p.ws();
+                if p.bump('}') {
+                    return true;
+                }
+                if !p.bump(',') {
+                    return false;
+                }
+                p.ws();
             }
-        }
+        })
     }
 
     fn array(&mut self) -> bool {
-        if !self.eat("[") {
-            return false;
-        }
-        self.ws();
-        if self.eat("]") {
-            return true;
-        }
-        loop {
-            if !self.value() {
+        self.nested(|p| {
+            if !p.bump('[') {
                 return false;
             }
-            self.ws();
-            if self.eat("]") {
+            p.ws();
+            if p.bump(']') {
                 return true;
             }
-            if !self.eat(",") {
-                return false;
+            loop {
+                if !p.value() {
+                    return false;
+                }
+                p.ws();
+                if p.bump(']') {
+                    return true;
+                }
+                if !p.bump(',') {
+                    return false;
+                }
+                p.ws();
             }
-        }
+        })
     }
 
     fn string(&mut self) -> bool {
-        self.ws();
-        if !self.eat("\"") {
+        if !self.bump('"') {
             return false;
         }
         while self.i < self.s.len() {
@@ -148,15 +175,21 @@ impl<'a> JsonWalk<'a> {
                     return false;
                 }
                 let e = self.s[self.i..].chars().next().unwrap();
-                self.i += e.len_utf8();
-                if e == 'u' {
-                    for _ in 0..4 {
-                        let h = match self.s[self.i..].chars().next() {
-                            Some(c) if c.is_ascii_hexdigit() => c,
-                            _ => return false,
-                        };
-                        self.i += h.len_utf8();
+                match e {
+                    '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {
+                        self.i += 1;
                     }
+                    'u' => {
+                        self.i += 1;
+                        for _ in 0..4 {
+                            let h = match self.s[self.i..].chars().next() {
+                                Some(c) if c.is_ascii_hexdigit() => c,
+                                _ => return false,
+                            };
+                            self.i += h.len_utf8();
+                        }
+                    }
+                    _ => return false,
                 }
                 continue;
             }
@@ -168,10 +201,29 @@ impl<'a> JsonWalk<'a> {
         false
     }
 
+    fn digits(&mut self) -> bool {
+        if !self
+            .s
+            .get(self.i..)
+            .and_then(|t| t.chars().next())
+            .is_some_and(|d| d.is_ascii_digit())
+        {
+            return false;
+        }
+        while self
+            .s
+            .get(self.i..)
+            .and_then(|t| t.chars().next())
+            .is_some_and(|d| d.is_ascii_digit())
+        {
+            self.i += 1;
+        }
+        true
+    }
+
     fn number(&mut self) -> bool {
-        self.ws();
-        if self.eat("-") {
-            // optional minus
+        if self.bump('-') {
+            // optional leading minus
         }
         let c = match self.s[self.i..].chars().next() {
             Some(c) => c,
@@ -192,42 +244,19 @@ impl<'a> JsonWalk<'a> {
         } else {
             return false;
         }
-        if self.eat(".") {
-            if !self
-                .s
-                .get(self.i..)
-                .and_then(|t| t.chars().next())
-                .is_some_and(|d| d.is_ascii_digit())
-            {
+        if self.bump('.') {
+            if !self.digits() {
                 return false;
-            }
-            while self
-                .s
-                .get(self.i..)
-                .and_then(|t| t.chars().next())
-                .is_some_and(|d| d.is_ascii_digit())
-            {
-                self.i += 1;
             }
         }
-        if self.eat("e") || self.eat("E") {
-            let _ = self.eat("+") || self.eat("-");
-            if !self
-                .s
-                .get(self.i..)
-                .and_then(|t| t.chars().next())
-                .is_some_and(|d| d.is_ascii_digit())
-            {
+        let here = self.i;
+        if self.lit("e") || self.lit("E") {
+            let _ = self.bump('+') || self.bump('-');
+            if !self.digits() {
                 return false;
             }
-            while self
-                .s
-                .get(self.i..)
-                .and_then(|t| t.chars().next())
-                .is_some_and(|d| d.is_ascii_digit())
-            {
-                self.i += 1;
-            }
+        } else {
+            self.i = here;
         }
         true
     }
@@ -453,6 +482,18 @@ mod tests {
         assert_eq!(read(&dir).unwrap().as_deref(), Some("{\"a\":3}"));
         assert_eq!(std::fs::read_to_string(dir.join(PREV)).unwrap(), "{\"a\":1}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_like_js_matches_json_parse_surrogates_not_garbage() {
+        assert!(json_like_js(r#"{"x":"\uD800"}"#));
+        assert!(!json_like_js("t rue"));
+        assert!(!json_like_js("1 .5"));
+        assert!(!json_like_js(r#""\x41""#));
+        let ok_depth = "[".repeat(512) + &"]".repeat(512);
+        assert!(json_like_js(&ok_depth));
+        let deep = "[".repeat(513) + &"]".repeat(513);
+        assert!(!json_like_js(&deep));
     }
 
     #[test]
